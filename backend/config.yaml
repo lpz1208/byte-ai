@@ -1,0 +1,63 @@
+# 超级个体全栈交付系统 - 配置文件
+
+server:
+  addr: ":8080"
+  read_timeout: 30
+  write_timeout: 30
+  allowed_origins:
+    - "http://localhost:5173"
+
+model:
+  provider: "doubao"
+  api_key: "${DOUBAO_API_KEY}"
+  base_url: "https://ark.cn-beijing.volces.com/api/v3"
+  model: "${DOUBAO_MODEL}"
+  max_tokens: 8000
+  temperature: 0.2
+
+storage:
+  pipeline_dir: "./data/pipelines"
+  session_dir: "./data/sessions"
+  knowledge_db: "./data/knowledge.db"
+
+workspace:
+  root: "./workspace/conduit"
+  max_files: 200
+  allow_list:
+    - ".go"
+    - ".js"
+    - ".jsx"
+    - ".ts"
+    - ".tsx"
+    - ".vue"
+    - ".sql"
+  deny_list:
+    - "node_modules"
+    - ".git"
+    - "dist"
+    - "build"
+
+pipeline:
+  stages:
+    - "clarify"
+    - "design"
+    - "plan"
+    - "locate"
+    - "generate"
+    - "develop"
+    - "test"
+    - "review"
+    - "deploy"
+    - "knowledge"
+  max_iterations: 3
+  enable_fix_loop: true
+  enable_intervention: true
+
+skill:
+  dir: "./skills"
+  hot_reload: true
+
+logging:
+  level: "info"
+  format: "json"
+  output: "stdout"

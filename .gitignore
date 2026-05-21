@@ -1,0 +1,46 @@
+# Dependencies
+node_modules/
+vendor/
+
+# Build output
+dist/
+build/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Go
+backend/bin/
+backend/tmp/
+
+# Logs
+*.log
+logs/
+
+# Coverage
+coverage/
+*.out
+
+# Workspace data
+workspace/projects/*/
+workspace/.super-individual/
+
+# Pipeline state
+*.state.json

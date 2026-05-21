@@ -1,0 +1,283 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Config represents the application configuration.
+type Config struct {
+	Server    ServerConfig    `yaml:"server"`
+	Model     ModelConfig     `yaml:"model"`
+	Storage   StorageConfig   `yaml:"storage"`
+	Workspace WorkspaceConfig `yaml:"workspace"`
+	Pipeline  PipelineConfig  `yaml:"pipeline"`
+	FixLoop   FixLoopConfig   `yaml:"fix_loop"`
+	Style     StyleConfig     `yaml:"style"`
+	Preference PreferenceConfig `yaml:"preference"`
+	Adaptive  AdaptiveConfig  `yaml:"adaptive"`
+	Skill     SkillConfig     `yaml:"skill"`
+	Logging   LoggingConfig   `yaml:"logging"`
+}
+
+// ServerConfig represents HTTP server configuration.
+type ServerConfig struct {
+	Addr           string   `yaml:"addr"`
+	ReadTimeout    int      `yaml:"read_timeout"`
+	WriteTimeout   int      `yaml:"write_timeout"`
+	AllowedOrigins []string `yaml:"allowed_origins"`
+}
+
+// ModelConfig represents AI model configuration.
+type ModelConfig struct {
+	Provider     string  `yaml:"provider"`
+	APIKey       string  `yaml:"api_key"`
+	BaseURL      string  `yaml:"base_url"`
+	Model        string  `yaml:"model"`
+	MaxTokens    int     `yaml:"max_tokens"`
+	Temperature  float64 `yaml:"temperature"`
+}
+
+// StorageConfig represents storage configuration.
+type StorageConfig struct {
+	PipelineDir string `yaml:"pipeline_dir"`
+	SessionDir  string `yaml:"session_dir"`
+	KnowledgeDB string `yaml:"knowledge_db"`
+}
+
+// WorkspaceConfig represents workspace configuration.
+type WorkspaceConfig struct {
+	Root      string   `yaml:"root"`
+	MaxFiles  int      `yaml:"max_files"`
+	AllowList []string `yaml:"allow_list"`
+	DenyList  []string `yaml:"deny_list"`
+}
+
+// PipelineConfig represents pipeline configuration.
+type PipelineConfig struct {
+	Stages             []string `yaml:"stages"`
+	MaxIterations      int      `yaml:"max_iterations"`
+	EnableFixLoop      bool     `yaml:"enable_fix_loop"`
+	EnableIntervention bool     `yaml:"enable_intervention"`
+}
+
+// FixLoopConfig controls the automatic fix-loop behavior when code generation fails.
+type FixLoopConfig struct {
+	Enabled       bool `yaml:"enabled"`
+	MaxIterations int  `yaml:"max_iterations"`
+}
+
+// StyleConfig controls code style enforcement.
+type StyleConfig struct {
+	Enabled  bool `yaml:"enabled"`
+	MaxFiles int  `yaml:"max_files"`
+}
+
+// PreferenceConfig controls user preference loading.
+type PreferenceConfig struct {
+	Enabled  bool   `yaml:"enabled"`
+	FilePath string `yaml:"file_path"`
+}
+
+// AdaptiveConfig controls adaptive pipeline behavior.
+type AdaptiveConfig struct {
+	Enabled bool `yaml:"enabled"`
+}
+
+// SkillConfig configures skill loading.
+type SkillConfig struct {
+	Dir       string `yaml:"dir"`
+	HotReload bool   `yaml:"hot_reload"`
+}
+
+// LoggingConfig configures logging output.
+type LoggingConfig struct {
+	Level  string `yaml:"level"`
+	Format string `yaml:"format"`
+	Output string `yaml:"output"`
+}
+
+// Default returns default configuration.
+func Default() *Config {
+	homeDir, _ := os.UserHomeDir()
+	return &Config{
+		Server: ServerConfig{
+			Addr:           ":8080",
+			ReadTimeout:    30,
+			WriteTimeout:   30,
+			AllowedOrigins: []string{"http://localhost:5173"},
+		},
+		Model: ModelConfig{
+			Provider:    "doubao",
+			APIKey:      os.Getenv("DOUBAO_API_KEY"),
+			BaseURL:     "https://ark.cn-beijing.volces.com/api/v3",
+			Model:       os.Getenv("DOUBAO_MODEL"),
+			MaxTokens:   8000,
+			Temperature: 0.2,
+		},
+		Storage: StorageConfig{
+			PipelineDir: filepath.Join(homeDir, ".super-individual", "pipelines"),
+			SessionDir:  filepath.Join(homeDir, ".super-individual", "sessions"),
+			KnowledgeDB: filepath.Join(homeDir, ".super-individual", "knowledge.db"),
+		},
+		Workspace: WorkspaceConfig{
+			Root:     "./workspace/conduit",
+			MaxFiles: 200,
+			AllowList: []string{".go", ".js", ".jsx", ".ts", ".tsx", ".vue", ".sql"},
+			DenyList:  []string{"node_modules", ".git", "dist", "build"},
+		},
+		Pipeline: PipelineConfig{
+			Stages: []string{
+				"clarify",
+				"design",
+				"plan",
+				"locate",
+				"generate",
+				"develop",
+				"test",
+				"review",
+				"deploy",
+				"knowledge",
+			},
+			MaxIterations:      3,
+			EnableFixLoop:      true,
+			EnableIntervention: true,
+		},
+		FixLoop: FixLoopConfig{
+			Enabled:       true,
+			MaxIterations: 3,
+		},
+		Style: StyleConfig{
+			Enabled:  true,
+			MaxFiles: 50,
+		},
+		Preference: PreferenceConfig{
+			Enabled:  true,
+			FilePath: "./preferences.yaml",
+		},
+		Adaptive: AdaptiveConfig{
+			Enabled: true,
+		},
+		Skill: SkillConfig{
+			Dir:       "./skills",
+			HotReload: true,
+		},
+		Logging: LoggingConfig{
+			Level:  "info",
+			Format: "json",
+			Output: "stdout",
+		},
+	}
+}
+
+// Load loads configuration from a YAML file, then applies environment variable overrides.
+func Load(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read config file: %w", err)
+	}
+
+	cfg := Default()
+	if err := yaml.Unmarshal(data, cfg); err != nil {
+		return nil, fmt.Errorf("failed to parse config file: %w", err)
+	}
+
+	// Environment variables take precedence over YAML values.
+	cfg.applyEnvOverrides()
+
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid configuration: %w", err)
+	}
+
+	return cfg, nil
+}
+
+// applyEnvOverrides lets environment variables override YAML and default values.
+func (c *Config) applyEnvOverrides() {
+	if v := os.Getenv("DOUBAO_API_KEY"); v != "" {
+		c.Model.APIKey = v
+	}
+	if v := os.Getenv("DOUBAO_MODEL"); v != "" {
+		c.Model.Model = v
+	}
+}
+
+// Validate checks the configuration for required fields and sensible values.
+func (c *Config) Validate() error {
+	// Model configuration is critical
+	if c.Model.APIKey == "" {
+		return fmt.Errorf("model.api_key (or DOUBAO_API_KEY env) is required")
+	}
+	if c.Model.Model == "" {
+		return fmt.Errorf("model.model (or DOUBAO_MODEL env) is required")
+	}
+	if c.Model.BaseURL == "" {
+		return fmt.Errorf("model.base_url must not be empty")
+	}
+	if c.Model.MaxTokens <= 0 {
+		return fmt.Errorf("model.max_tokens must be positive")
+	}
+	if c.Model.Temperature < 0 || c.Model.Temperature > 2 {
+		return fmt.Errorf("model.temperature must be between 0 and 2")
+	}
+
+	// Server
+	if c.Server.Addr == "" {
+		return fmt.Errorf("server.addr must not be empty")
+	}
+
+	// Pipeline stages
+	if len(c.Pipeline.Stages) == 0 {
+		return fmt.Errorf("pipeline.stages must contain at least one stage")
+	}
+
+	// FixLoop
+	if c.FixLoop.Enabled && c.FixLoop.MaxIterations <= 0 {
+		return fmt.Errorf("fix_loop.max_iterations must be positive when fix_loop is enabled")
+	}
+
+	// Style
+	if c.Style.Enabled && c.Style.MaxFiles <= 0 {
+		return fmt.Errorf("style.max_files must be positive when style is enabled")
+	}
+
+	// Preference file path (warn-level, not fatal, if enabled but empty)
+	if c.Preference.Enabled && c.Preference.FilePath == "" {
+		return fmt.Errorf("preference.file_path must be set when preference is enabled")
+	}
+
+	// Skill directory
+	if c.Skill.Dir == "" {
+		return fmt.Errorf("skill.dir must not be empty")
+	}
+
+	// Logging
+	validLevels := map[string]bool{"debug": true, "info": true, "warn": true, "error": true}
+	if !validLevels[strings.ToLower(c.Logging.Level)] {
+		return fmt.Errorf("logging.level must be one of debug, info, warn, error")
+	}
+	validFormats := map[string]bool{"json": true, "text": true}
+	if !validFormats[strings.ToLower(c.Logging.Format)] {
+		return fmt.Errorf("logging.format must be json or text")
+	}
+
+	return nil
+}
+
+// Save saves configuration to a YAML file.
+func (c *Config) Save(path string) error {
+	data, err := yaml.Marshal(c)
+	if err != nil {
+		return fmt.Errorf("failed to marshal config: %w", err)
+	}
+
+	if err := os.WriteFile(path, data, 0644); err != nil {
+		return fmt.Errorf("failed to write config file: %w", err)
+	}
+
+	return nil
+}
