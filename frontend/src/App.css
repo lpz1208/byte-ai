@@ -231,15 +231,39 @@ html, body {
   padding: 12px;
 }
 
+/* ===== Sidebar Labels ===== */
+.sidebar-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  padding: 8px 16px 6px;
+}
+
+.app-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  margin-right: 8px;
+}
+
 /* ===== Pipeline List ===== */
 .pipeline-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
 }
 
 .pipeline-item {
-  padding: 14px 16px;
+  padding: 12px 14px;
   border-radius: var(--radius-md);
   cursor: pointer;
   transition: all var(--transition);
@@ -260,26 +284,77 @@ html, body {
 .pipeline-item-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  margin-bottom: 6px;
+  gap: 8px;
+}
+
+.pipeline-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--border-color);
+  flex-shrink: 0;
+}
+
+.pipeline-status-dot.running {
+  background: var(--accent);
+  animation: dot-blink 2s infinite;
+}
+
+.pipeline-status-dot.completed { background: var(--success); }
+.pipeline-status-dot.paused { background: var(--warning); }
+.pipeline-status-dot.failed { background: var(--danger); }
+
+@keyframes dot-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+.pipeline-item-title {
+  font-size: 13px;
+  color: var(--text-primary);
+  line-height: 1.4;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pipeline-time {
-  font-size: 12px;
+  font-size: 11px;
   color: var(--text-muted);
-}
-
-.pipeline-item-input {
-  font-size: 13px;
-  color: var(--text-secondary);
-  line-height: 1.5;
-  word-break: break-word;
+  flex-shrink: 0;
 }
 
 .pipeline-item-stage {
   font-size: 12px;
   color: var(--text-muted);
   margin-top: 6px;
+  padding-left: 16px;
+}
+
+/* ===== Empty Sidebar ===== */
+.empty-sidebar {
+  text-align: center;
+  padding: 32px 16px;
+  color: var(--text-muted);
+}
+
+.empty-sidebar p {
+  font-size: 14px;
+  margin-bottom: 4px;
+  color: var(--text-secondary);
+}
+
+.empty-sidebar span {
+  font-size: 12px;
+}
+
+/* ===== Dialog Desc ===== */
+.dialog-desc {
+  font-size: 13px;
+  color: var(--text-muted);
+  line-height: 1.5;
+  margin-bottom: 16px;
 }
 
 /* ===== Main Content ===== */
@@ -293,45 +368,41 @@ html, body {
 .events-panel {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .event-item {
   padding: 10px 12px;
   border-radius: var(--radius-sm);
   background: var(--bg-card);
-  border-left: 3px solid var(--border-color);
   transition: background var(--transition);
-}
-
-.event-item.event-pipeline_start {
-  border-left-color: var(--accent);
-}
-
-.event-item.event-stage_start {
-  border-left-color: var(--warning);
-}
-
-.event-item.event-stage_complete {
-  border-left-color: var(--success);
-}
-
-.event-item.event-stage_paused {
-  border-left-color: var(--warning);
-}
-
-.event-item.event-pipeline_complete {
-  border-left-color: var(--success);
-}
-
-.event-item.event-pipeline_failed {
-  border-left-color: var(--danger);
 }
 
 .event-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 8px;
+}
+
+.event-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border-color);
+  flex-shrink: 0;
+}
+
+.event-dot.pipeline_start,
+.event-dot.stage_start { background: var(--accent); }
+.event-dot.stage_complete,
+.event-dot.pipeline_complete { background: var(--success); }
+.event-dot.stage_paused { background: var(--warning); }
+.event-dot.pipeline_failed { background: var(--danger); }
+
+.event-type-label {
+  font-size: 13px;
+  color: var(--text-secondary);
+  flex: 1;
 }
 
 .event-time {
@@ -341,8 +412,9 @@ html, body {
 
 .event-stage {
   font-size: 12px;
-  color: var(--text-secondary);
+  color: var(--text-muted);
   margin-top: 4px;
+  padding-left: 14px;
 }
 
 /* ===== Home View ===== */
