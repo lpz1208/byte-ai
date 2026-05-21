@@ -213,6 +213,59 @@ html, body {
   line-height: 1.4;
 }
 
+/* ===== Progress Bar ===== */
+.progress-bar {
+  display: flex;
+  align-items: center;
+  padding: 12px 20px;
+  border-bottom: 1px solid #e5e5e5;
+  background: #fff;
+  overflow-x: auto;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.step {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 14px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  background: #f3f4f6;
+  color: #9ca3af;
+  transition: all 0.3s;
+}
+
+.step.done {
+  background: #10a37f;
+  color: #fff;
+}
+
+.step.active {
+  background: #2563eb;
+  color: #fff;
+  animation: step-pulse 2s ease-in-out infinite;
+}
+
+.step.fail {
+  background: #ef4444;
+  color: #fff;
+}
+
+.step-arrow {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+
+@keyframes step-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
+}
+
 /* ===== Messages ===== */
 .messages-container {
   flex: 1;

@@ -1,5 +1,22 @@
 <template>
   <div class="chat-area" v-if="state">
+    <!-- Progress Bar -->
+    <div class="progress-bar">
+      <template v-for="(s, idx) in allStages" :key="s.name">
+        <div
+          class="step"
+          :class="getStepClass(s.name)"
+        >
+          <span class="step-text">{{ s.label }}</span>
+        </div>
+        <div v-if="idx < allStages.length - 1" class="step-arrow">
+          <svg width="8" height="12" viewBox="0 0 8 12" fill="none">
+            <path d="M1 1L6 6L1 11" stroke="#ccc" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+      </template>
+    </div>
+
     <!-- Messages -->
     <div ref="messagesEl" class="messages-container">
       <!-- User's original input -->
@@ -121,6 +138,30 @@ const stageLabels: Record<string, string> = {
 }
 
 const stageOrder = ['clarify', 'design', 'plan', 'locate', 'generate', 'develop', 'test', 'review', 'deploy', 'knowledge']
+
+const allStages = [
+  { name: 'clarify', label: '需求澄清' },
+  { name: 'design', label: '产品设计' },
+  { name: 'plan', label: '任务规划' },
+  { name: 'locate', label: '文件定位' },
+  { name: 'generate', label: '代码生成' },
+  { name: 'develop', label: '代码写入' },
+  { name: 'test', label: '自动测试' },
+  { name: 'review', label: '质量审查' },
+  { name: 'deploy', label: '部署上线' },
+  { name: 'knowledge', label: '知识沉淀' }
+]
+
+function getStepClass(name: string): string {
+  if (!state.value) return ''
+  const completed = state.value.stage_outputs?.[name] != null
+  if (completed) return 'done'
+  if (state.value.current_stage === name) {
+    if (state.value.status === 'failed') return 'fail'
+    return 'active'
+  }
+  return ''
+}
 
 const route = useRoute()
 const store = usePipelineStore()
