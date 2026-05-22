@@ -11,6 +11,7 @@ import (
 	"github.com/super-individual/backend/internal/llm"
 	"github.com/super-individual/backend/internal/model"
 	"github.com/super-individual/backend/internal/pipeline"
+	"github.com/super-individual/backend/internal/skill"
 	"github.com/super-individual/backend/internal/workspace"
 )
 
@@ -25,12 +26,13 @@ type PipelineEvent struct {
 
 // Orchestrator manages pipeline execution lifecycle.
 type Orchestrator struct {
-	store  *pipeline.PipelineStore
-	llm    *llm.Client
-	ws     *workspace.Workspace
-	cfg    *config.Config
-	stages map[string]pipeline.Stage
-	mu     sync.RWMutex
+	store   *pipeline.PipelineStore
+	llm     *llm.Client
+	ws      *workspace.Workspace
+	cfg     *config.Config
+	stages  map[string]pipeline.Stage
+	skills  *skill.Registry
+	mu      sync.RWMutex
 	running map[string]context.CancelFunc
 
 	// OnEvent is called when a pipeline event occurs. Wire this to a WebSocket
@@ -49,6 +51,14 @@ func New(store *pipeline.PipelineStore, llmClient *llm.Client, ws *workspace.Wor
 		running: make(map[string]context.CancelFunc),
 	}
 
+	// Load skills from YAML files
+	if reg, err := skill.Load(cfg.Skill.Dir); err == nil {
+		o.skills = reg
+	} else {
+		fmt.Printf("Warning: failed to load skills: %v\n", err)
+		o.skills = skill.NewRegistry()
+	}
+
 	o.registerStages()
 	return o
 }
@@ -56,7 +66,15 @@ func New(store *pipeline.PipelineStore, llmClient *llm.Client, ws *workspace.Wor
 // registerStages creates and registers all pipeline stages using the
 // concrete stage implementations from the pipeline package.
 func (o *Orchestrator) registerStages() {
-	o.stages["clarify"] = pipeline.NewClarifyStage(o.llm, o.ws, o.cfg)
+	// Look up skill for clarify stage
+	var clarifySkill *skill.Skill
+	if o.skills != nil {
+		if s, ok := o.skills.Get("clarify"); ok {
+			clarifySkill = s
+		}
+	}
+
+	o.stages["clarify"] = pipeline.NewClarifyStage(o.llm, o.ws, o.cfg, clarifySkill)
 	o.stages["design"] = pipeline.NewDesignStage(o.llm, o.ws, o.cfg)
 	o.stages["plan"] = pipeline.NewPlanStage(o.llm, o.ws, o.cfg)
 	o.stages["locate"] = pipeline.NewLocateStage(o.llm, o.ws, o.cfg)

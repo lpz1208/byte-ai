@@ -8,35 +8,40 @@ import (
 
 	"github.com/super-individual/backend/internal/config"
 	"github.com/super-individual/backend/internal/llm"
+	"github.com/super-individual/backend/internal/skill"
 	"github.com/super-individual/backend/internal/workspace"
 )
 
 // ClarifyStage analyses raw user input, produces a structured requirement,
 // and identifies ambiguities that need human clarification.
 type ClarifyStage struct {
-	llm *llm.Client
-	ws  *workspace.Workspace
-	cfg *config.Config
+	llm   *llm.Client
+	ws    *workspace.Workspace
+	cfg   *config.Config
+	skill *skill.Skill
 }
 
 // NewClarifyStage constructs a ClarifyStage.
-func NewClarifyStage(c *llm.Client, ws *workspace.Workspace, cfg *config.Config) *ClarifyStage {
-	return &ClarifyStage{llm: c, ws: ws, cfg: cfg}
+func NewClarifyStage(c *llm.Client, ws *workspace.Workspace, cfg *config.Config, s *skill.Skill) *ClarifyStage {
+	return &ClarifyStage{llm: c, ws: ws, cfg: cfg, skill: s}
 }
 
 func (s *ClarifyStage) Name() string    { return "clarify" }
 func (s *ClarifyStage) Type() StageType { return StageTypeClarify }
 func (s *ClarifyStage) HumanIntervention() *InterventionPoint {
+	msg := "请回答澄清问题以便流水线继续执行。"
+	if s.skill != nil && s.skill.Intervention != nil && s.skill.Intervention.Message != "" {
+		msg = s.skill.Intervention.Message
+	}
 	return &InterventionPoint{
 		StageName: "clarify",
 		Type:      InterventionInput,
-		Message:   "Please answer the clarification questions so the pipeline can proceed.",
+		Message:   msg,
 	}
 }
 
 // Process executes the clarification logic.
 func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOutput, error) {
-	// Check context cancellation
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -56,16 +61,20 @@ func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOu
 		return s.resumeWithAnswers(ctx, input, answers, fileTree)
 	}
 
-	// First-pass clarification
-	systemPrompt := s.buildSystemPrompt(fileTree)
-	prompt := s.buildInitialPrompt(input.UserInput)
+	// Render prompts from skill or fallback to hardcoded
+	systemPrompt, userPrompt, err := s.renderPrompts(map[string]any{
+		"UserInput": input.UserInput,
+		"FileTree":  truncateFileTree(fileTree),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("clarify: render prompts: %w", err)
+	}
 
-	resp, _, err := s.llm.Chat(prompt, systemPrompt)
+	resp, _, err := s.llm.Chat(userPrompt, systemPrompt)
 	if err != nil {
 		return nil, fmt.Errorf("clarify: LLM call failed: %w", err)
 	}
 
-	// Parse structured output
 	data, err := s.parseClarification(resp)
 	if err != nil {
 		return nil, fmt.Errorf("clarify: parse response: %w", err)
@@ -74,7 +83,7 @@ func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOu
 	questions, _ := data["questions"].([]string)
 	requiresHuman := len(questions) > 0
 
-	result := fmt.Sprintf("Clarified requirement: %v", data["user_story"])
+	result := fmt.Sprintf("需求分析完成: %v", data["user_story"])
 	return &StageOutput{
 		Result:              result,
 		Data:                data,
@@ -82,6 +91,89 @@ func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOu
 		RequiresHumanReview: requiresHuman,
 	}, nil
 }
+
+func (s *ClarifyStage) resumeWithAnswers(ctx context.Context, input *StageInput, answers, fileTree string) (*StageOutput, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	default:
+	}
+
+	tplData := map[string]any{
+		"UserInput": input.UserInput,
+		"FileTree":  truncateFileTree(fileTree),
+		"Questions":  fmt.Sprintf("%v", extractPrevQuestions(input.StageData)),
+		"Answers":   answers,
+	}
+
+	var systemPrompt, prompt string
+	var err error
+
+	if s.skill != nil {
+		systemPrompt, err = s.skill.RenderSystemPrompt(tplData)
+		if err != nil {
+			return nil, fmt.Errorf("clarify: render system prompt: %w", err)
+		}
+		prompt, err = s.skill.RenderResumePrompt(tplData)
+		if err != nil {
+			return nil, fmt.Errorf("clarify: render resume prompt: %w", err)
+		}
+	} else {
+		systemPrompt = s.buildSystemPrompt(fileTree)
+		prompt = fmt.Sprintf(
+			"用户最初的需求：\n%s\n\n系统生成了以下澄清问题：\n%v\n\n用户给出了以下回答：\n%s\n\n"+
+				"请结合用户的回答，生成更新后的结构化 JSON 需求分析。questions 数组应为空，因为所有问题都已回答。",
+			input.UserInput,
+			extractPrevQuestions(input.StageData),
+			answers,
+		)
+	}
+
+	resp, _, err := s.llm.Chat(prompt, systemPrompt)
+	if err != nil {
+		return nil, fmt.Errorf("clarify: resume LLM call failed: %w", err)
+	}
+
+	data, err := s.parseClarification(resp)
+	if err != nil {
+		return nil, fmt.Errorf("clarify: parse resumed response: %w", err)
+	}
+
+	data["questions"] = []string{}
+
+	return &StageOutput{
+		Result:              fmt.Sprintf("需求分析完成（含回答）: %v", data["user_story"]),
+		Data:                data,
+		Confidence:          0.95,
+		RequiresHumanReview: false,
+	}, nil
+}
+
+// renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
+func (s *ClarifyStage) renderPrompts(data map[string]any) (string, string, error) {
+	if s.skill != nil {
+		sys, err := s.skill.RenderSystemPrompt(data)
+		if err != nil {
+			return "", "", err
+		}
+		usr, err := s.skill.RenderUserPrompt(data)
+		if err != nil {
+			return "", "", err
+		}
+		return sys, usr, nil
+	}
+	// Fallback without skill
+	return s.buildSystemPrompt(data["FileTree"].(string)), s.buildInitialPrompt(data["UserInput"].(string)), nil
+}
+
+func truncateFileTree(fileTree string) string {
+	if fileTree == "" {
+		return ""
+	}
+	return TruncateString(fileTree, 4000)
+}
+
+// Fallback methods used when no skill is loaded.
 
 func (s *ClarifyStage) buildSystemPrompt(fileTree string) string {
 	var sb strings.Builder
@@ -100,7 +192,7 @@ func (s *ClarifyStage) buildSystemPrompt(fileTree string) string {
 	if fileTree != "" {
 		sb.WriteString("## 项目文件结构\n")
 		sb.WriteString("```\n")
-		sb.WriteString(TruncateString(fileTree, 4000))
+		sb.WriteString(fileTree)
 		sb.WriteString("\n```\n\n")
 		sb.WriteString("请结合文件结构准确识别 affected_areas。\n")
 	}
@@ -111,43 +203,6 @@ func (s *ClarifyStage) buildInitialPrompt(userInput string) string {
 	return fmt.Sprintf("分析以下需求，输出结构化的 JSON 需求分析：\n\n%s", userInput)
 }
 
-func (s *ClarifyStage) resumeWithAnswers(ctx context.Context, input *StageInput, answers, fileTree string) (*StageOutput, error) {
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	default:
-	}
-
-	systemPrompt := s.buildSystemPrompt(fileTree)
-	prompt := fmt.Sprintf(
-		"用户最初的需求：\n%s\n\n系统生成了以下澄清问题：\n%v\n\n用户给出了以下回答：\n%s\n\n"+
-			"请结合用户的回答，生成更新后的结构化 JSON 需求分析。questions 数组应为空，因为所有问题都已回答。",
-		input.UserInput,
-		extractPrevQuestions(input.StageData),
-		answers,
-	)
-
-	resp, _, err := s.llm.Chat(prompt, systemPrompt)
-	if err != nil {
-		return nil, fmt.Errorf("clarify: resume LLM call failed: %w", err)
-	}
-
-	data, err := s.parseClarification(resp)
-	if err != nil {
-		return nil, fmt.Errorf("clarify: parse resumed response: %w", err)
-	}
-
-	// Clear questions after answers incorporated
-	data["questions"] = []string{}
-
-	return &StageOutput{
-		Result:              fmt.Sprintf("Clarified requirement (with answers): %v", data["user_story"]),
-		Data:                data,
-		Confidence:          0.95,
-		RequiresHumanReview: false,
-	}, nil
-}
-
 func (s *ClarifyStage) parseClarification(raw string) (map[string]interface{}, error) {
 	jsonStr := ExtractJSON(raw)
 	if jsonStr == "" {
@@ -155,21 +210,19 @@ func (s *ClarifyStage) parseClarification(raw string) (map[string]interface{}, e
 	}
 
 	var parsed struct {
-		UserStory         string   `json:"user_story"`
+		UserStory          string   `json:"user_story"`
 		AcceptanceCriteria []string `json:"acceptance_criteria"`
-		AffectedAreas     []string `json:"affected_areas"`
-		Questions         []string `json:"questions"`
-		Complexity        string   `json:"complexity"`
+		AffectedAreas      []string `json:"affected_areas"`
+		Questions          []string `json:"questions"`
+		Complexity         string   `json:"complexity"`
 	}
 
 	if err := json.Unmarshal([]byte(jsonStr), &parsed); err != nil {
 		return nil, fmt.Errorf("invalid JSON: %w", err)
 	}
 
-	// Validate complexity
 	switch parsed.Complexity {
 	case "trivial", "simple", "normal", "complex":
-		// ok
 	default:
 		parsed.Complexity = "normal"
 	}
@@ -185,11 +238,11 @@ func (s *ClarifyStage) parseClarification(raw string) (map[string]interface{}, e
 	}
 
 	data := map[string]interface{}{
-		"user_story":         parsed.UserStory,
+		"user_story":          parsed.UserStory,
 		"acceptance_criteria": parsed.AcceptanceCriteria,
-		"affected_areas":     parsed.AffectedAreas,
-		"questions":          parsed.Questions,
-		"complexity":         parsed.Complexity,
+		"affected_areas":      parsed.AffectedAreas,
+		"questions":           parsed.Questions,
+		"complexity":          parsed.Complexity,
 	}
 	return data, nil
 }

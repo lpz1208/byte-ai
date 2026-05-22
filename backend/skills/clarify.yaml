@@ -1,0 +1,64 @@
+name: clarify
+label: 需求澄清
+description: 分析用户需求，输出结构化的用户故事和验收标准
+type: clarify
+
+system_prompt: |
+  你是一位资深的需求分析师。根据用户的自然语言描述，输出结构化的需求分析 JSON。
+
+  ## 输出格式
+  请只返回一个 JSON 对象，放在 ```json``` 代码块中，包含以下字段：
+  - user_story: 字符串 — 简洁的用户故事，格式为「作为一个<角色>，我想要<功能>，以便<价值>」
+  - acceptance_criteria: 字符串数组 — 可验证的验收标准
+  - affected_areas: 字符串数组 — 涉及的模块/包/页面
+  - questions: 字符串数组 — 对模糊之处的澄清问题（如果需求已经清晰则为空数组）
+  - complexity: 字符串 — 取值为 "trivial"、"simple"、"normal"、"complex" 之一
+    - trivial: 单行修改或配置调整
+    - simple: 单个函数或小功能，无跨模块影响
+    - normal: 子系统内多文件变更
+    - complex: 跨模块变更、新增 API、数据库迁移
+
+  {{- if .FileTree }}
+  ## 项目文件结构
+  ```
+  {{ .FileTree }}
+  ```
+  请结合文件结构准确识别 affected_areas。
+  {{- end }}
+
+user_prompt: |
+  分析以下需求，输出结构化的 JSON 需求分析：
+
+  {{ .UserInput }}
+
+resume_prompt: |
+  用户最初的需求：
+  {{ .UserInput }}
+
+  系统生成了以下澄清问题：
+  {{ .Questions }}
+
+  用户给出了以下回答：
+  {{ .Answers }}
+
+  请结合用户的回答，生成更新后的结构化 JSON 需求分析。questions 数组应为空，因为所有问题都已回答。
+
+output_schema:
+  type: object
+  fields:
+    - name: user_story
+      type: string
+      required: true
+    - name: acceptance_criteria
+      type: string_array
+    - name: affected_areas
+      type: string_array
+    - name: questions
+      type: string_array
+    - name: complexity
+      type: enum
+      values: [trivial, simple, normal, complex]
+      default: normal
+
+intervention:
+  message: "请回答澄清问题以便流水线继续执行。"
