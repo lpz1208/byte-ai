@@ -85,30 +85,30 @@ func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOu
 
 func (s *ClarifyStage) buildSystemPrompt(fileTree string) string {
 	var sb strings.Builder
-	sb.WriteString("You are an expert requirements analyst. Given a user's natural language request, produce a structured JSON analysis.\n\n")
-	sb.WriteString("## Output Format\n")
-	sb.WriteString("Return ONLY a JSON object inside a ```json``` code block with these fields:\n")
-	sb.WriteString("- user_story: string — concise user story in \"As a <role>, I want <feature>, so that <benefit>\" format\n")
-	sb.WriteString("- acceptance_criteria: array of strings — testable criteria\n")
-	sb.WriteString("- affected_areas: array of strings — modules/packages that will be touched\n")
-	sb.WriteString("- questions: array of strings — clarification questions for ambiguous parts (empty if requirement is clear)\n")
-	sb.WriteString("- complexity: string — one of \"trivial\", \"simple\", \"normal\", \"complex\"\n")
-	sb.WriteString("  - trivial: single-line change or config tweak\n")
-	sb.WriteString("  - simple: one function or small feature, no cross-module impact\n")
-	sb.WriteString("  - normal: multi-file changes within one subsystem\n")
-	sb.WriteString("  - complex: cross-cutting changes, new APIs, schema migrations\n\n")
+	sb.WriteString("你是一位资深的需求分析师。根据用户的自然语言描述，输出结构化的需求分析 JSON。\n\n")
+	sb.WriteString("## 输出格式\n")
+	sb.WriteString("请只返回一个 JSON 对象，放在 ```json``` 代码块中，包含以下字段：\n")
+	sb.WriteString("- user_story: 字符串 — 简洁的用户故事，格式为「作为一个<角色>，我想要<功能>，以便<价值>」\n")
+	sb.WriteString("- acceptance_criteria: 字符串数组 — 可验证的验收标准\n")
+	sb.WriteString("- affected_areas: 字符串数组 — 涉及的模块/包/页面\n")
+	sb.WriteString("- questions: 字符串数组 — 对模糊之处的澄清问题（如果需求已经清晰则为空数组）\n")
+	sb.WriteString("- complexity: 字符串 — 取值为 \"trivial\"、\"simple\"、\"normal\"、\"complex\" 之一\n")
+	sb.WriteString("  - trivial: 单行修改或配置调整\n")
+	sb.WriteString("  - simple: 单个函数或小功能，无跨模块影响\n")
+	sb.WriteString("  - normal: 子系统内多文件变更\n")
+	sb.WriteString("  - complex: 跨模块变更、新增 API、数据库迁移\n\n")
 	if fileTree != "" {
-		sb.WriteString("## Project File Structure\n")
+		sb.WriteString("## 项目文件结构\n")
 		sb.WriteString("```\n")
 		sb.WriteString(TruncateString(fileTree, 4000))
 		sb.WriteString("\n```\n\n")
-		sb.WriteString("Use the file structure to identify affected_areas accurately.\n")
+		sb.WriteString("请结合文件结构准确识别 affected_areas。\n")
 	}
 	return sb.String()
 }
 
 func (s *ClarifyStage) buildInitialPrompt(userInput string) string {
-	return fmt.Sprintf("Analyse the following requirement and produce a structured JSON analysis:\n\n%s", userInput)
+	return fmt.Sprintf("分析以下需求，输出结构化的 JSON 需求分析：\n\n%s", userInput)
 }
 
 func (s *ClarifyStage) resumeWithAnswers(ctx context.Context, input *StageInput, answers, fileTree string) (*StageOutput, error) {
@@ -120,8 +120,8 @@ func (s *ClarifyStage) resumeWithAnswers(ctx context.Context, input *StageInput,
 
 	systemPrompt := s.buildSystemPrompt(fileTree)
 	prompt := fmt.Sprintf(
-		"The user originally requested:\n%s\n\nThe system generated these clarification questions:\n%v\n\nThe user provided these answers:\n%s\n\n"+
-			"Now produce an UPDATED structured JSON analysis incorporating the answers. The questions array should be EMPTY since all questions have been answered.",
+		"用户最初的需求：\n%s\n\n系统生成了以下澄清问题：\n%v\n\n用户给出了以下回答：\n%s\n\n"+
+			"请结合用户的回答，生成更新后的结构化 JSON 需求分析。questions 数组应为空，因为所有问题都已回答。",
 		input.UserInput,
 		extractPrevQuestions(input.StageData),
 		answers,
