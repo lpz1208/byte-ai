@@ -52,8 +52,8 @@ npm install
 ### 2. 配置环境变量
 
 ```bash
-export DOUBAO_API_KEY="ark-2af51d30-ed70-4061-a2cd-74f454ccc4e8-2282e"
-export DOUBAO_MODEL="ep-20260514110933-mzh58"
+export DOUBAO_API_KEY=""
+export DOUBAO_MODEL=""
 ```
 
 ### 3. 启动后端服务
