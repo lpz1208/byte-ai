@@ -45,8 +45,12 @@ func (s *DeployStage) Process(ctx context.Context, input *StageInput) (*StageOut
 	}
 
 	workingDir := input.WorkingDir
-	if workingDir == "" && s.ws != nil {
-		workingDir = s.ws.RootPath()
+	ws := input.Workspace
+	if ws == nil {
+		ws = s.ws
+	}
+	if workingDir == "" && ws != nil {
+		workingDir = ws.RootPath()
 	}
 	if workingDir == "" {
 		return nil, fmt.Errorf("deploy: no working directory")

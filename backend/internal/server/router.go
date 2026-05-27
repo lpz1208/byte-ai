@@ -2,13 +2,20 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/super-individual/backend/internal/orchestrator"
+	"github.com/super-individual/backend/internal/pipeline"
+	"github.com/super-individual/backend/internal/wsmanager"
 )
 
 // Router represents the HTTP router with orchestrator and WebSocket support.
@@ -16,21 +23,23 @@ type Router struct {
 	engine       *gin.Engine
 	orchestrator *orchestrator.Orchestrator
 	hub          *Hub
+	wsMgr        *wsmanager.Manager
 	upgrader     websocket.Upgrader
 }
 
-// NewRouter creates a new router wired to the given orchestrator and WebSocket hub.
-func NewRouter(orch *orchestrator.Orchestrator, hub *Hub) *Router {
-	gin.SetMode(gin.ReleaseMode)
+// NewRouter creates a new router wired to the given orchestrator, WebSocket hub, and workspace manager.
+func NewRouter(orch *orchestrator.Orchestrator, hub *Hub, wsMgr *wsmanager.Manager) *Router {
+	gin.SetMode(gin.DebugMode) // DebugMode enables colored logs
 	engine := gin.New()
 	engine.Use(gin.Recovery())
-	engine.Use(loggerMiddleware())
+	engine.Use(gin.Logger())   // Use built-in logger with colors
 	engine.Use(corsMiddleware())
 
 	r := &Router{
 		engine:       engine,
 		orchestrator: orch,
 		hub:          hub,
+		wsMgr:        wsMgr,
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  1024,
 			WriteBufferSize: 1024,
@@ -61,10 +70,23 @@ func (r *Router) setupRoutes() {
 			pipeline.POST("/resume/:id", r.resumePipeline)
 			pipeline.GET("/list", r.listPipelines)
 			pipeline.DELETE("/:id", r.deletePipeline)
+				pipeline.GET("/stream/:id", r.streamPipeline)
 		}
 
-		// Chat API
-		api.POST("/chat", r.chatHandler)
+			// Workspace routes
+			ws := api.Group("/workspace")
+			{
+				ws.GET("/files/:id", r.listWorkspaceFiles)
+				ws.GET("/file/:id/*path", r.readWorkspaceFile)
+				ws.POST("/open/:id", r.openWorkspace)
+				ws.POST("/create", r.createWorkspace)
+				ws.GET("/list", r.listWorkspaces)
+				ws.DELETE("/:id", r.deleteWorkspace)
+				ws.GET("/browse", r.browseDir)
+			}
+
+			// Chat API
+			api.POST("/chat", r.chatHandler)
 	}
 
 	// WebSocket endpoint
@@ -82,20 +104,26 @@ func (r *Router) healthCheck(c *gin.Context) {
 // startPipeline handles pipeline start requests.
 func (r *Router) startPipeline(c *gin.Context) {
 	var req struct {
-		Input string `json:"input" binding:"required"`
+		Input       string `json:"input" binding:"required"`
+		WorkspaceID string `json:"workspace_id"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
+		log.Printf("[Pipeline] Invalid request: %v", err)
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
-	state, err := r.orchestrator.Start(c.Request.Context(), req.Input)
+	log.Printf("[Pipeline] Starting: workspace=%s input=%q", req.WorkspaceID, req.Input)
+
+	state, err := r.orchestrator.Start(c.Request.Context(), req.Input, req.WorkspaceID)
 	if err != nil {
+		log.Printf("[Pipeline] Failed: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
+	log.Printf("[Pipeline] Started: id=%s", state.ID)
 	c.JSON(http.StatusOK, gin.H{
 		"id":             state.ID,
 		"status":         string(state.Status),
@@ -105,6 +133,7 @@ func (r *Router) startPipeline(c *gin.Context) {
 		"human_inputs":   state.HumanInputs,
 		"active_stages":  state.ActiveStages,
 		"fix_loop_count": state.FixLoopCount,
+		"workspace_id":   state.WorkspaceID,
 		"created_at":     state.CreatedAt,
 		"updated_at":     state.UpdatedAt,
 	})
@@ -121,17 +150,18 @@ func (r *Router) getPipelineStatus(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"id":            state.ID,
-		"status":        string(state.Status),
-		"current_stage": state.CurrentStage,
-		"input":         state.Input,
+		"id":             state.ID,
+		"status":         string(state.Status),
+		"current_stage":  state.CurrentStage,
+		"input":          state.Input,
 		"stage_outputs":  state.StageOutputs,
-		"human_inputs":  state.HumanInputs,
-		"active_stages": state.ActiveStages,
+		"human_inputs":   state.HumanInputs,
+		"workspace_id":   state.WorkspaceID,
+		"active_stages":  state.ActiveStages,
 		"fix_loop_count": state.FixLoopCount,
-		"error":         state.Error,
-		"created_at":    state.CreatedAt,
-		"updated_at":    state.UpdatedAt,
+		"error":          state.Error,
+		"created_at":     state.CreatedAt,
+		"updated_at":     state.UpdatedAt,
 	})
 }
 
@@ -170,7 +200,15 @@ func (r *Router) resumePipeline(c *gin.Context) {
 
 // listPipelines handles list pipelines requests.
 func (r *Router) listPipelines(c *gin.Context) {
-	states, err := r.orchestrator.List()
+	var states []*pipeline.PipelineState
+	var err error
+
+	wsID := c.Query("workspace_id")
+	if wsID != "" {
+		states, err = r.orchestrator.ListByWorkspace(wsID)
+	} else {
+		states, err = r.orchestrator.List()
+	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -182,6 +220,7 @@ func (r *Router) listPipelines(c *gin.Context) {
 		CurrentStage  string    `json:"current_stage"`
 		Input         string    `json:"input"`
 		ActiveStages  []string  `json:"active_stages"`
+		WorkspaceID   string    `json:"workspace_id"`
 		CreatedAt     time.Time `json:"created_at"`
 		UpdatedAt     time.Time `json:"updated_at"`
 	}
@@ -197,6 +236,7 @@ func (r *Router) listPipelines(c *gin.Context) {
 			CurrentStage: s.CurrentStage,
 			Input:        s.Input,
 			ActiveStages: s.ActiveStages,
+			WorkspaceID:  s.WorkspaceID,
 			CreatedAt:    s.CreatedAt,
 			UpdatedAt:    s.UpdatedAt,
 		})
@@ -206,15 +246,139 @@ func (r *Router) listPipelines(c *gin.Context) {
 }
 
 // deletePipeline handles delete pipeline requests.
+// 删除指定流水线，包括：取消运行中的任务、清理沙箱、删除持久化数据
 func (r *Router) deletePipeline(c *gin.Context) {
 	id := c.Param("id")
+	log.Printf("[Router] ====== 收到删除流水线请求 ======")
+	log.Printf("[Router] deletePipeline: id=%s", id)
+
+	if id == "" {
+		log.Printf("[Router] ERROR 流水线ID为空")
+		c.JSON(http.StatusBadRequest, gin.H{"error": "pipeline id is required"})
+		return
+	}
 
 	if err := r.orchestrator.Delete(id); err != nil {
+		log.Printf("[Router] ERROR 删除流水线失败: id=%s, error=%v", id, err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
+	log.Printf("[Router] ✓ 流水线删除成功: id=%s", id)
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+}
+
+// listWorkspaceFiles returns the file tree for a pipeline's sandbox.
+func (r *Router) listWorkspaceFiles(c *gin.Context) {
+	id := c.Param("id")
+	files, err := r.orchestrator.ListWorkspaceFiles(id)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, files)
+}
+
+// readWorkspaceFile returns the content of a file in a pipeline's sandbox.
+func (r *Router) readWorkspaceFile(c *gin.Context) {
+	id := c.Param("id")
+	relPath := c.Param("path")
+	// Remove leading slash from wildcard param
+	if len(relPath) > 0 && relPath[0] == '/' {
+		relPath = relPath[1:]
+	}
+	if relPath == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "path is required"})
+		return
+	}
+	result, err := r.orchestrator.ReadWorkspaceFile(id, relPath)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// openWorkspace opens the pipeline's sandbox directory in the system file manager.
+func (r *Router) openWorkspace(c *gin.Context) {
+	id := c.Param("id")
+	path, err := r.orchestrator.GetWorkspacePath(id)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	// Use 'open' on macOS, 'xdg-open' on Linux
+	if err := openInSystem(path); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "ok", "path": path})
+}
+
+func openInSystem(path string) error {
+	return exec.Command("open", path).Start()
+}
+
+
+// createWorkspace creates a new workspace from a local directory.
+func (r *Router) createWorkspace(c *gin.Context) {
+	var req struct {
+		Name string `json:"name"`
+		Path string `json:"path" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	name := req.Name
+	if name == "" {
+		name = filepath.Base(req.Path)
+	}
+	w := r.wsMgr.Create(name, req.Path)
+	c.JSON(http.StatusOK, w)
+}
+
+// listWorkspaces returns all workspaces.
+func (r *Router) listWorkspaces(c *gin.Context) {
+	c.JSON(http.StatusOK, r.wsMgr.List())
+}
+
+// deleteWorkspace removes a workspace.
+// 只删除工作空间记录，不删除磁盘上的实际文件夹
+func (r *Router) deleteWorkspace(c *gin.Context) {
+	id := c.Param("id")
+	log.Printf("[Router] ====== 收到删除工作空间请求 ======")
+	log.Printf("[Router] deleteWorkspace: id=%s", id)
+
+	if id == "" {
+		log.Printf("[Router] ERROR 工作空间ID为空")
+		c.JSON(http.StatusBadRequest, gin.H{"error": "workspace id is required"})
+		return
+	}
+
+	r.wsMgr.Delete(id)
+	log.Printf("[Router] ✓ 工作空间删除成功: id=%s", id)
+	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+}
+
+// browseDir opens a native OS folder picker and returns the selected path.
+func (r *Router) browseDir(c *gin.Context) {
+	path, err := nativeFolderPicker()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"path": path})
+}
+
+// nativeFolderPicker opens a macOS Finder folder selection dialog.
+func nativeFolderPicker() (string, error) {
+	script := "POSIX path of (choose folder with prompt \"Select workspace directory\")"
+	out, err := exec.Command("osascript", "-e", script).Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // chatHandler handles simple LLM chat requests.
@@ -240,6 +404,47 @@ func (r *Router) chatHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"reply": reply,
 	})
+}
+
+// streamPipeline handles SSE streaming for a specific pipeline.
+// Subscribes to orchestrator events and forwards them as SSE data chunks.
+func (r *Router) streamPipeline(c *gin.Context) {
+	id := c.Param("id")
+	log.Printf("[Router] SSE stream request: pipeline=%s", id)
+
+	c.Header("Content-Type", "text/event-stream")
+	c.Header("Cache-Control", "no-cache")
+	c.Header("Connection", "keep-alive")
+	c.Header("X-Accel-Buffering", "no")
+
+	flusher, ok := c.Writer.(http.Flusher)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "streaming not supported"})
+		return
+	}
+
+	// Subscribe to events for this pipeline
+	ch := r.orchestrator.Subscribe(id)
+	defer r.orchestrator.Unsubscribe(id, ch)
+
+	// Send initial connection event
+	fmt.Fprintf(c.Writer, ": connected\n\n")
+	flusher.Flush()
+
+	ctx := c.Request.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case event, ok := <-ch:
+			if !ok {
+				return
+			}
+			data, _ := json.Marshal(event)
+			fmt.Fprintf(c.Writer, "data: %s\n\n", data)
+			flusher.Flush()
+		}
+	}
 }
 
 // pipelineWebSocket handles WebSocket upgrade and connection management.
@@ -270,15 +475,6 @@ func (r *Router) pipelineWebSocket(c *gin.Context) {
 func (r *Router) Serve(addr string) error {
 	log.Printf("[Server] listening on %s", addr)
 	return r.engine.Run(addr)
-}
-
-// loggerMiddleware is a minimal request logger.
-func loggerMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		start := time.Now()
-		c.Next()
-		log.Printf("[HTTP] %s %s %d %v", c.Request.Method, c.Request.URL.Path, c.Writer.Status(), time.Since(start))
-	}
 }
 
 // corsMiddleware sets CORS headers for development.

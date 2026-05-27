@@ -5,22 +5,24 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/super-individual/backend/internal/workspace"
 )
 
 // StageType represents the category of a pipeline stage.
 type StageType string
 
 const (
-	StageTypeClarify  StageType = "clarify"
-	StageTypeDesign   StageType = "design"
-	StageTypePlan     StageType = "plan"
-	StageTypeLocate   StageType = "locate"
-	StageTypeGenerate StageType = "generate"
-	StageTypeDevelop  StageType = "develop"
-	StageTypeTest     StageType = "test"
-	StageTypeReview   StageType = "review"
-	StageTypeDeploy   StageType = "deploy"
-	StageTypeKnowledge StageType = "knowledge"
+	StageTypeCoordinate StageType = "coordinate"
+	StageTypeClarify    StageType = "clarify"
+	StageTypeDesign     StageType = "design"
+	StageTypePlan       StageType = "plan"
+	StageTypeLocate     StageType = "locate"
+	StageTypeGenerate   StageType = "generate"
+	StageTypeDevelop    StageType = "develop"
+	StageTypeTest       StageType = "test"
+	StageTypeReview     StageType = "review"
+	StageTypeDeploy     StageType = "deploy"
+	StageTypeKnowledge  StageType = "knowledge"
 )
 
 // StageMeta holds metadata about a pipeline stage.
@@ -32,6 +34,7 @@ type StageMeta struct {
 
 // defaultStageMetas defines all available stages in canonical order.
 var defaultStageMetas = []StageMeta{
+	{Name: "coordinate", Label: "Workspace Coordinate", Type: StageTypeCoordinate},
 	{Name: "clarify", Label: "Clarify Requirements", Type: StageTypeClarify},
 	{Name: "design", Label: "Architecture Design", Type: StageTypeDesign},
 	{Name: "plan", Label: "Implementation Plan", Type: StageTypePlan},
@@ -46,10 +49,16 @@ var defaultStageMetas = []StageMeta{
 
 // StageInput is the input passed to a stage's Process method.
 type StageInput struct {
-	UserInput    string                 `json:"user_input"`
-	StageData    map[string]interface{} `json:"stage_data"`
-	WorkingDir   string                 `json:"working_dir"`
-	HumanInputs  map[string]string      `json:"human_inputs"`
+	UserInput         string                 `json:"user_input"`
+	StageData         map[string]interface{} `json:"stage_data"`
+	WorkingDir        string                 `json:"working_dir"`
+	HumanInputs       map[string]string      `json:"human_inputs"`
+	Workspace         *workspace.Workspace   `json:"-"`
+	WorkspaceContext  string                 `json:"workspace_context"`
+
+	// StreamCallback, if non-nil, is called by streaming-capable stages to emit
+	// incremental text output. The orchestrator wires this to the event bus.
+	StreamCallback func(chunk string)
 }
 
 // TestResults holds the outcome of running tests.
@@ -129,15 +138,17 @@ type PipelineState struct {
 	CreatedAt    time.Time                 `json:"created_at"`
 	UpdatedAt    time.Time                 `json:"updated_at"`
 	Error        string                    `json:"error,omitempty"`
+	WorkspaceID  string                    `json:"workspace_id,omitempty"`
 }
 
 // NewPipelineState creates a new PipelineState with sensible defaults.
-func NewPipelineState(input string) *PipelineState {
+func NewPipelineState(input, workspaceID string) *PipelineState {
 	now := time.Now()
 	return &PipelineState{
 		ID:           uuid.New().String(),
 		Status:       StatusPending,
 		Input:        input,
+		WorkspaceID:  workspaceID,
 		StageOutputs: make(map[string]*StageOutput),
 		HumanInputs:  make(map[string]string),
 		ActiveStages: StageNames(),

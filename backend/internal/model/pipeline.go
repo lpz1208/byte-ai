@@ -26,6 +26,7 @@ type Pipeline struct {
 	Input         string                 `json:"input"`
 	StageOutputs  map[string]*StageOutput `json:"stage_outputs"`
 	HumanInputs   map[string]string      `json:"human_inputs"`
+	WorkspaceID   string                 `json:"workspace_id,omitempty"`
 	Error         string                 `json:"error,omitempty"`
 	CreatedAt     time.Time              `json:"created_at"`
 	UpdatedAt     time.Time              `json:"updated_at"`

@@ -1,0 +1,25 @@
+{
+  "id": "7587afc5-13c1-4f24-84b0-6ae3ba8f7397",
+  "status": "running",
+  "current_stage": "",
+  "input": "为博客平台添加评论功能，用户可以在文章下方发表评论，支持回复和点赞，按时间排序",
+  "stage_outputs": {},
+  "human_inputs": {},
+  "active_stages": [
+    "coordinate",
+    "clarify",
+    "design",
+    "plan",
+    "locate",
+    "generate",
+    "develop",
+    "test",
+    "review",
+    "deploy",
+    "knowledge"
+  ],
+  "fix_loop_count": 0,
+  "created_at": "2026-05-25T02:38:20.001218+08:00",
+  "updated_at": "2026-05-25T02:38:20.001218+08:00",
+  "Error": ""
+}

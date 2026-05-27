@@ -1,0 +1,4698 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>未来城校园 3D 阴影分析 + 林荫导航</title>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.105/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+  <style>
+    /* ============================================
+       智慧校园 Cesium 三维系统 - 冰川蓝雾紫主题
+       ============================================ */
+    :root {
+      --ice-50: #f0f9ff;
+      --ice-100: #e0f2fe;
+      --ice-200: #bae6fd;
+      --ice-300: #7dd3fc;
+      --ice-400: #38bdf8;
+      --ice-500: #0ea5e9;
+      --ice-600: #0284c7;
+      --purple-300: #c4b5fd;
+      --purple-400: #a78bfa;
+      --purple-500: #8b5cf6;
+      --purple-600: #7c3aed;
+      --slate-800: #1e293b;
+      --slate-900: #0f172a;
+      --slate-950: #020617;
+      --glass-white: rgba(255, 255, 255, 0.06);
+      --glass-white-mid: rgba(255, 255, 255, 0.10);
+      --glass-white-strong: rgba(255, 255, 255, 0.15);
+      --glass-border: rgba(125, 211, 252, 0.18);
+      --glass-border-bright: rgba(125, 211, 252, 0.35);
+      --text-primary: #e2e8f0;
+      --text-secondary: #94a3b8;
+      --text-bright: #f8fafc;
+      --panel-radius: 14px;
+      --font-family: "Microsoft YaHei", "PingFang SC", -apple-system, sans-serif;
+    }
+
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; font-family: var(--font-family); color: var(--text-primary); }
+
+    /* Cesium 全屏背景 */
+    #cesiumContainer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 0; }
+
+    /* ===================== 顶部导航栏 ===================== */
+    #topNav {
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 60px;
+      z-index: 30;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 20px;
+      background: linear-gradient(180deg, rgba(15, 23, 42, 0.72) 0%, rgba(15, 23, 42, 0.35) 100%);
+      backdrop-filter: blur(28px) saturate(1.4);
+      -webkit-backdrop-filter: blur(28px) saturate(1.4);
+      border-bottom: 1px solid var(--glass-border);
+    }
+    .nav-left { display: flex; align-items: center; gap: 12px; }
+    .nav-logo {
+      width: 36px; height: 36px; border-radius: 10px;
+      background: linear-gradient(135deg, var(--ice-400), var(--purple-400));
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 0 16px rgba(56, 189, 248, 0.3);
+      animation: logoPulse 4s ease-in-out infinite;
+    }
+    .nav-logo svg { width: 20px; height: 20px; fill: white; }
+    @keyframes logoPulse {
+      0%, 100% { box-shadow: 0 0 16px rgba(56, 189, 248, 0.3); }
+      50% { box-shadow: 0 0 24px rgba(56, 189, 248, 0.55), 0 0 8px rgba(167, 139, 250, 0.3); }
+    }
+    .nav-title h1 { font-size: 15px; font-weight: 600; color: var(--text-bright); letter-spacing: 0.5px; line-height: 1.2; }
+    .nav-title p { font-size: 10px; color: var(--text-secondary); letter-spacing: 1px; }
+
+    .nav-center { display: flex; gap: 4px; }
+    .nav-tab {
+      padding: 6px 16px; border-radius: 8px; font-size: 12px;
+      background: transparent; border: 1px solid transparent;
+      color: var(--text-secondary); cursor: pointer;
+      font-family: var(--font-family); transition: all 0.3s ease;
+    }
+    .nav-tab:hover { color: var(--ice-300); background: var(--glass-white); }
+    .nav-tab.active {
+      color: var(--ice-300); background: var(--glass-white-mid);
+      border-color: var(--glass-border);
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.15);
+    }
+
+    .nav-right { display: flex; gap: 8px; }
+    .nav-icon-btn {
+      width: 34px; height: 34px; border-radius: 50%;
+      background: var(--glass-white); border: 1px solid rgba(255,255,255,0.08);
+      color: var(--text-secondary); cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 14px; transition: all 0.3s ease;
+    }
+    .nav-icon-btn:hover {
+      color: var(--ice-300); background: var(--glass-white-strong);
+      box-shadow: 0 0 14px rgba(56, 189, 248, 0.25);
+      transform: translateY(-1px);
+    }
+    .nav-icon-btn svg { width: 16px; height: 16px; fill: currentColor; }
+
+    /* ===================== 左侧边栏 ===================== */
+    #leftSidebar {
+      position: absolute;
+      top: 72px; left: 12px; bottom: 12px;
+      width: 270px;
+      z-index: 20;
+      display: flex; flex-direction: column; gap: 10px;
+      overflow-y: auto; overflow-x: hidden;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(125,211,252,0.2) transparent;
+      pointer-events: auto;
+    }
+    #leftSidebar::-webkit-scrollbar { width: 4px; }
+    #leftSidebar::-webkit-scrollbar-track { background: transparent; }
+    #leftSidebar::-webkit-scrollbar-thumb { background: rgba(125,211,252,0.2); border-radius: 4px; }
+
+    .glass-card {
+      background: linear-gradient(170deg, rgba(15, 23, 42, 0.55) 0%, rgba(15, 23, 42, 0.80) 100%);
+      backdrop-filter: blur(20px) saturate(1.2);
+      -webkit-backdrop-filter: blur(20px) saturate(1.2);
+      border: 1px solid var(--glass-border);
+      border-radius: var(--panel-radius);
+      padding: 14px;
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255,255,255,0.05);
+    }
+    .card-title {
+      font-size: 11px; font-weight: 600; color: var(--ice-300);
+      text-transform: uppercase; letter-spacing: 1.5px; margin-bottom: 10px;
+      display: flex; align-items: center; gap: 6px;
+    }
+    .card-title::before {
+      content: ''; display: inline-block; width: 3px; height: 12px;
+      background: linear-gradient(180deg, var(--ice-400), var(--purple-400));
+      border-radius: 2px;
+    }
+
+    /* 统计信息栏 */
+    .sidebar-stats {
+      display: flex; gap: 6px; flex-wrap: wrap;
+      padding: 8px 12px;
+      background: var(--glass-white);
+      backdrop-filter: blur(16px);
+      border: 1px solid var(--glass-border);
+      border-radius: 10px;
+      font-size: 10px; color: var(--text-secondary);
+    }
+    .sidebar-stats b { color: var(--ice-300); font-family: 'Courier New', monospace; font-size: 11px; }
+
+    /* 天气卡片 */
+    .weather-main { text-align: center; padding: 8px 0; }
+    .weather-icon { font-size: 42px; margin-bottom: 4px; filter: drop-shadow(0 0 12px rgba(255,200,50,0.4)); }
+    .temp-value { font-size: 38px; font-weight: 200; color: var(--text-bright); letter-spacing: -1px; }
+    .temp-value sup { font-size: 18px; }
+    .weather-desc { font-size: 13px; color: var(--ice-300); margin-top: 2px; }
+    .weather-details {
+      display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px;
+      margin-top: 10px; padding-top: 10px;
+      border-top: 1px solid rgba(125,211,252,0.1);
+    }
+    .detail-item { text-align: center; }
+    .detail-label { display: block; font-size: 9px; color: var(--text-secondary); margin-bottom: 2px; text-transform: uppercase; letter-spacing: 0.5px; }
+    .detail-value { font-size: 13px; color: var(--text-bright); font-weight: 500; }
+    .forecast-select-area { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(125,211,252,0.1); }
+    .forecast-select-area label { font-size: 9px; color: var(--text-secondary); display: block; margin-bottom: 4px; }
+    .forecast-select-area select {
+      width: 100%; padding: 5px 8px; border-radius: 6px;
+      background: rgba(15, 23, 42, 0.6); color: var(--text-primary);
+      border: 1px solid var(--glass-border); font-size: 10px;
+      font-family: var(--font-family); outline: none; cursor: pointer;
+    }
+    .forecast-select-area select:focus { border-color: var(--ice-400); box-shadow: 0 0 8px rgba(56,189,248,0.2); }
+    #forecastInfo { font-size: 9px; color: var(--ice-300); margin-top: 3px; }
+
+    /* 预报图卡片 */
+    .forecast-chart-wrap { width: 100%; height: 170px; }
+
+    /* ===================== 底部控制面板 ===================== */
+    #bottomPanel {
+      position: absolute;
+      bottom: 12px; left: 294px; right: 12px;
+      z-index: 20;
+      display: flex; gap: 8px; align-items: flex-end;
+      pointer-events: none;
+    }
+    #bottomPanel > * { pointer-events: auto; }
+
+    .bottom-section {
+      background: linear-gradient(170deg, rgba(15, 23, 42, 0.50) 0%, rgba(2, 6, 23, 0.82) 100%);
+      backdrop-filter: blur(24px) saturate(1.3);
+      -webkit-backdrop-filter: blur(24px) saturate(1.3);
+      border: 1px solid var(--glass-border);
+      border-radius: var(--panel-radius);
+      padding: 12px 14px;
+      box-shadow: 0 -4px 30px rgba(0,0,0,0.20), inset 0 1px 0 rgba(255,255,255,0.04);
+      flex-shrink: 0;
+    }
+    .section-header {
+      font-size: 10px; font-weight: 600; color: var(--ice-300);
+      text-transform: uppercase; letter-spacing: 1px;
+      margin-bottom: 8px; display: flex; align-items: center; gap: 6px;
+    }
+    .section-icon { font-size: 14px; }
+
+    /* 控件样式 */
+    input[type="range"] {
+      -webkit-appearance: none; appearance: none;
+      width: 100%; height: 4px; border-radius: 2px;
+      background: linear-gradient(90deg, var(--ice-500), var(--purple-500));
+      outline: none; margin: 6px 0;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none;
+      width: 14px; height: 14px; border-radius: 50%;
+      background: var(--ice-300); cursor: pointer;
+      box-shadow: 0 0 10px rgba(56, 189, 248, 0.5);
+      border: 2px solid rgba(255,255,255,0.9);
+    }
+    input[type="range"]::-moz-range-thumb {
+      width: 14px; height: 14px; border-radius: 50%;
+      background: var(--ice-300); cursor: pointer;
+      box-shadow: 0 0 10px rgba(56, 189, 248, 0.5);
+      border: 2px solid rgba(255,255,255,0.9);
+    }
+
+    .time-control { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .time-control span:first-child { font-size: 10px; color: var(--text-secondary); }
+    .time-control span:nth-child(2) { font-size: 16px; color: var(--ice-300); font-weight: 600; font-family: 'Courier New', monospace; min-width: 48px; }
+    .time-control input { flex: 1; }
+
+    .rain-control { margin-bottom: 6px; }
+    .rain-control span { font-size: 10px; color: var(--text-secondary); }
+    .rain-control b { color: var(--ice-300); }
+
+    /* 发光按钮 */
+    .glow-btn {
+      display: inline-block; padding: 7px 16px; border-radius: 8px;
+      background: linear-gradient(135deg, rgba(56,189,248,0.15), rgba(167,139,250,0.10));
+      border: 1px solid var(--glass-border);
+      color: var(--ice-300); cursor: pointer;
+      font-size: 11px; font-family: var(--font-family);
+      transition: all 0.3s ease; width: 100%;
+      text-align: center;
+    }
+    .glow-btn:hover {
+      background: linear-gradient(135deg, rgba(56,189,248,0.25), rgba(167,139,250,0.18));
+      border-color: var(--glass-border-bright);
+      box-shadow: 0 0 18px rgba(56, 189, 248, 0.2), inset 0 0 12px rgba(56, 189, 248, 0.06);
+      transform: translateY(-1px);
+    }
+    .glow-btn:active { transform: translateY(0); }
+    .glow-btn:disabled { opacity: 0.35; cursor: not-allowed; transform: none; box-shadow: none; }
+    .glow-btn.primary { background: linear-gradient(135deg, var(--ice-500), var(--purple-500)); color: white; font-weight: 600; border: none; }
+    .glow-btn.primary:hover { box-shadow: 0 0 24px rgba(56,189,248,0.4); }
+    .glow-btn.secondary { background: var(--glass-white); border-color: rgba(255,255,255,0.06); color: var(--text-secondary); }
+    .glow-btn.secondary:hover { color: var(--ice-300); }
+
+    .status-text { font-size: 10px; color: var(--text-secondary); margin-top: 4px; }
+
+    /* 图例 */
+    .legend-items { display: flex; gap: 10px; flex-wrap: wrap; margin: 4px 0; }
+    .legend-item { display: flex; align-items: center; gap: 5px; font-size: 10px; color: var(--text-secondary); }
+    .legend-color { width: 20px; height: 3px; border-radius: 2px; display: inline-block; }
+
+    /* 导航区域 */
+    .nav-inputs { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+    .nav-select {
+      width: 100%; padding: 5px 8px; border-radius: 6px;
+      background: rgba(15, 23, 42, 0.6); color: var(--text-primary);
+      border: 1px solid var(--glass-border); font-size: 10px;
+      font-family: var(--font-family); outline: none;
+    }
+    .nav-select:focus { border-color: var(--ice-400); }
+    .nav-click-info {
+      display: flex; justify-content: space-between;
+      font-size: 10px; color: var(--text-secondary); margin: 4px 0;
+    }
+    .nav-click-info b { color: var(--text-secondary); font-weight: 400; }
+
+    .ai-section { margin: 6px 0; }
+    .ai-section textarea {
+      width: 100%; height: 36px; padding: 6px 8px;
+      border-radius: 8px; resize: vertical;
+      background: rgba(15, 23, 42, 0.6); color: var(--text-primary);
+      border: 1px solid var(--glass-border); font-size: 10px;
+      font-family: var(--font-family); outline: none;
+    }
+    .ai-section textarea:focus { border-color: var(--ice-400); box-shadow: 0 0 8px rgba(56,189,248,0.15); }
+    .ai-section textarea::placeholder { color: var(--text-secondary); }
+
+    .route-mode { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 6px 0; }
+    .route-mode label { font-size: 10px; color: var(--text-secondary); cursor: pointer; display: flex; align-items: center; gap: 3px; }
+    .route-mode label input[type="radio"] { accent-color: var(--ice-400); }
+
+    .btn-row { display: flex; gap: 6px; margin-top: 6px; }
+    .btn-row .glow-btn { flex: 1; }
+
+    /* AI 聊天结果（内嵌在导航面板中） */
+    #aiChatResult { font-size: 10px; color: var(--text-primary); margin-top: 6px; }
+    #aiChatResult div { line-height: 1.5; }
+    #aiChatResult button {
+      font-family: var(--font-family);
+      background: var(--glass-white);
+      border: 1px solid var(--glass-border);
+      color: var(--ice-300);
+      padding: 2px 8px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 10px;
+      transition: all 0.2s;
+    }
+    #aiChatResult button:hover { background: var(--glass-white-strong); }
+
+    /* ===================== 右侧结果面板 ===================== */
+    #rightPanel {
+      position: absolute;
+      top: 72px; right: 12px; bottom: 310px;
+      width: 260px;
+      z-index: 20;
+      display: flex; flex-direction: column; gap: 10px;
+      overflow-y: auto;
+      pointer-events: none;
+    }
+    #rightPanel > * { pointer-events: auto; }
+
+    .result-card {
+      background: transparent;
+      border: none;
+      padding: 0;
+      animation: slideInRight 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    @keyframes slideInRight {
+      from { opacity: 0; transform: translateX(30px); }
+      to { opacity: 1; transform: translateX(0); }
+    }
+    .result-inner {
+      background: linear-gradient(170deg, rgba(15,23,42,0.50) 0%, rgba(2,6,23,0.78) 100%);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid var(--glass-border);
+      border-radius: var(--panel-radius);
+      padding: 14px;
+      box-shadow: 0 8px 32px rgba(0,0,0,0.25);
+    }
+    .result-inner label {
+      display: flex; align-items: center; gap: 5px;
+      font-size: 11px; color: var(--text-primary); cursor: pointer;
+    }
+    .result-inner input[type="radio"] { accent-color: var(--ice-400); }
+
+    /* 路径结果内嵌样式 */
+    #pathSlots div { line-height: 1.5; }
+    #pathSlots b { color: var(--ice-300); }
+    #pathSlots .path-slot {
+      margin: 4px 0; padding: 6px 8px; border-radius: 8px;
+      border: 1px solid var(--glass-border);
+      background: var(--glass-white);
+    }
+
+    /* ===================== 加载界面 ===================== */
+    #loading {
+      position: absolute;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background: linear-gradient(135deg, var(--slate-950) 0%, var(--slate-900) 50%, #0c1a3a 100%);
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      z-index: 100; color: var(--text-bright);
+      font-family: var(--font-family); transition: opacity 0.6s;
+    }
+    #loading.hidden { opacity: 0; pointer-events: none; }
+    .spinner {
+      width: 48px; height: 48px;
+      border: 2px solid rgba(125,211,252,0.15);
+      border-top-color: var(--ice-400);
+      border-radius: 50%;
+      animation: spin 0.9s linear infinite;
+      margin-bottom: 20px;
+      box-shadow: 0 0 20px rgba(56,189,248,0.2);
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .loading-text { font-size: 13px; color: var(--ice-300); letter-spacing: 2px; }
+    .loading-sub { font-size: 10px; color: var(--text-secondary); margin-top: 8px; }
+
+    /* ===================== 通用工具 ===================== */
+    .hidden { display: none !important; }
+
+    /* 确保 Cesium 下方元素不遮挡 */
+    .cesium-widget canvas { pointer-events: auto; }
+
+    /* 修复 select option 在深色背景下 */
+    select option { background: #1e293b; color: #e2e8f0; }
+
+    /* 让内嵌的 AI 路径结果面板样式适配深色主题 */
+    #aiChatResult div[style*="color:#607d8b"] { color: var(--text-secondary) !important; }
+    #aiChatResult div[style*="color:#2c3e50"] { color: var(--text-primary) !important; }
+    #aiChatResult div[style*="color:#1a73e8"] { color: var(--ice-300) !important; }
+    #aiChatResult div[style*="color:#ff6b6b"] { color: #f87171 !important; }
+    #aiChatResult div[style*="color:#e67e00"] { color: #fbbf24 !important; }
+    #aiChatResult div[style*="color:#4CAF50"] { color: #4ade80 !important; }
+
+    /* AI 结果面板内部元素深色适配 */
+    #aiChatResult div[style*="border:1px solid rgba(76,175,80"] {
+      border-color: rgba(74, 222, 128, 0.25) !important;
+      background: rgba(74, 222, 128, 0.05) !important;
+    }
+    #aiChatResult div[style*="border:1px solid rgba(255,215,0"] {
+      border-color: rgba(251, 191, 36, 0.25) !important;
+      background: rgba(251, 191, 36, 0.04) !important;
+    }
+    #aiChatResult div[style*="border:1px solid rgba(255,193,0"] {
+      border-color: rgba(251, 191, 36, 0.25) !important;
+      background: rgba(251, 191, 36, 0.06) !important;
+    }
+    #aiChatResult div[style*="border:1px solid rgba(0,0,0,0.08)"],
+    #aiChatResult div[style*="border:1px solid rgba(26,115,232"] {
+      border-color: var(--glass-border) !important;
+      background: var(--glass-white) !important;
+    }
+
+    /* 路径结果深色适配 */
+    #pathSlots div[style*="color:#607d8b"] { color: var(--text-secondary) !important; }
+    #pathSlots div[style*="color:#2c3e50"] { color: var(--text-primary) !important; }
+    #pathSlots div[style*="color:#1a73e8"] { color: var(--ice-300) !important; }
+    #pathSlots div[style*="color:#e67e00"] { color: #fbbf24 !important; }
+    #pathSlots div[style*="color:#ff6b6b"] { color: #f87171 !important; }
+    #pathSlots div[style*="border:1px solid rgba(26,115,232"] {
+      border-color: var(--glass-border-bright) !important;
+      background: rgba(56,189,248,0.08) !important;
+    }
+    #pathSlots div[style*="border:1px solid rgba(255,215,0"] {
+      border-color: rgba(251,191,36,0.3) !important;
+      background: rgba(251,191,36,0.06) !important;
+    }
+    #pathSlots div[style*="border:1px solid rgba(0,0,0,0.08)"] {
+      border-color: var(--glass-border) !important;
+      background: var(--glass-white) !important;
+    }
+
+    /* 折叠面板切换 */
+    .collapsible-toggle {
+      width: 100%; text-align: left; cursor: pointer;
+      background: none; border: none; color: inherit;
+      font-family: var(--font-family);
+    }
+    .collapsible-body { overflow: hidden; transition: max-height 0.3s ease; }
+
+    /* ===================== 分析功能切换按钮 ===================== */
+    .analysis-switcher {
+      display: flex; justify-content: center; gap: 12px;
+      margin-bottom: 10px; padding-bottom: 10px;
+      border-bottom: 1px solid rgba(125,211,252,0.1);
+    }
+    .analysis-toggle {
+      width: 44px; height: 44px; border-radius: 50%;
+      background: var(--glass-white);
+      border: 1.5px solid rgba(255,255,255,0.08);
+      color: var(--text-secondary); cursor: pointer;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      font-size: 16px; line-height: 1;
+      transition: all 0.3s ease;
+      position: relative;
+    }
+    .analysis-toggle span {
+      font-size: 7px; margin-top: 2px; letter-spacing: 0.5px;
+      color: var(--text-secondary); transition: color 0.3s;
+    }
+    .analysis-toggle:hover {
+      background: var(--glass-white-strong);
+      border-color: var(--glass-border);
+      color: var(--ice-300);
+      transform: translateY(-2px);
+    }
+    .analysis-toggle.active {
+      background: linear-gradient(135deg, rgba(56,189,248,0.2), rgba(167,139,250,0.12));
+      border-color: var(--glass-border-bright);
+      color: var(--ice-300);
+      box-shadow: 0 0 16px rgba(56,189,248,0.2);
+    }
+    .analysis-toggle.active span { color: var(--ice-300); }
+    .analysis-panel { display: none; }
+    .analysis-panel.active { display: block; }
+
+    /* ===================== 右下角二维小地图 ===================== */
+    #minimap {
+      position: fixed;
+      bottom: 16px; right: 14px;
+      z-index: 25;
+      padding: 10px;
+      width: 278px;
+      background: linear-gradient(170deg, rgba(15,23,42,0.55) 0%, rgba(2,6,23,0.80) 100%);
+      backdrop-filter: blur(20px) saturate(1.2);
+      -webkit-backdrop-filter: blur(20px) saturate(1.2);
+      border: 1px solid var(--glass-border);
+      border-radius: var(--panel-radius);
+      box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+    }
+    #minimap .minimap-title {
+      font-size: 10px;
+      color: var(--ice-300);
+      opacity: 0.7;
+      margin-bottom: 6px;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+    }
+    #minimapCanvas {
+      width: 256px; height: 256px;
+      display: block;
+      border-radius: 8px;
+    }
+  </style>
+</head>
+
+<body>
+  <!-- Cesium 三维场景（全屏底层） -->
+  <div id="cesiumContainer"></div>
+
+  <!-- 加载界面 -->
+  <div id="loading">
+    <div class="spinner"></div>
+    <div class="loading-text">LOADING</div>
+    <div class="loading-sub">正在加载 3D 模型与路网数据</div>
+  </div>
+
+  <!-- ===== 顶部导航栏 ===== -->
+  <header id="topNav">
+    <div class="nav-left">
+      <div class="nav-logo">
+        <svg viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
+      </div>
+      <div class="nav-title">
+        <h1>未来城校园 3D 可视化</h1>
+        <p>智慧校园 · 环境感知 · 智能导航</p>
+      </div>
+    </div>
+    <nav class="nav-center">
+      <button class="nav-tab active" onclick="activateTab('shadow')">日照分析</button>
+      <button class="nav-tab" onclick="activateTab('nav')">林荫导航</button>
+    </nav>
+    <div class="nav-right">
+      <button class="nav-icon-btn" title="天气" onclick="document.getElementById('leftSidebar').style.display = document.getElementById('leftSidebar').style.display === 'none' ? 'flex' : 'none'">
+        <svg viewBox="0 0 24 24"><path d="M12 3v2m0 14v2m9-9h-2M5 12H3m15.36-6.36l-1.42 1.42M7.05 16.95l-1.42 1.42m12.73 0l-1.42-1.42M7.05 7.05L5.63 5.63M16 12a4 4 0 11-8 0 4 4 0 018 0z"/></svg>
+      </button>
+      <button class="nav-icon-btn" title="图层" onclick="document.getElementById('bottomPanel').style.display = document.getElementById('bottomPanel').style.display === 'none' ? 'flex' : 'none'">
+        <svg viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
+      </button>
+      <button class="nav-icon-btn" title="用户">
+        <svg viewBox="0 0 24 24"><path d="M12 12c2.7 0 5-2.3 5-5s-2.3-5-5-5-5 2.3-5 5 2.3 5 5 5zm0 2c-3.3 0-10 1.7-10 5v2h20v-2c0-3.3-6.7-5-10-5z"/></svg>
+      </button>
+      <button class="nav-icon-btn" title="设置">
+        <svg viewBox="0 0 24 24"><path d="M19.14 12.94a7.07 7.07 0 000-1.88l2.03-1.58a.49.49 0 00.12-.61l-1.92-3.32a.49.49 0 00-.59-.22l-2.39.96a7.04 7.04 0 00-1.62-.94l-.36-2.54a.48.48 0 00-.48-.41h-3.84a.48.48 0 00-.48.41l-.36 2.54a7.04 7.04 0 00-1.62.94l-2.39-.96a.49.49 0 00-.59.22L2.74 8.87a.48.48 0 00.12.61l2.03 1.58a7.07 7.07 0 000 1.88l-2.03 1.58a.49.49 0 00-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.04.7 1.62.94l.36 2.54c.05.24.26.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54a7.04 7.04 0 001.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 00-.12-.61l-2.03-1.58zM12 15.6A3.6 3.6 0 1115.6 12 3.6 3.6 0 0112 15.6z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- ===== 左侧边栏（天气系统） ===== -->
+  <aside id="leftSidebar">
+    <!-- 系统统计 -->
+    <div class="sidebar-stats">
+      <span>节点 <b id="nodeCount">--</b></span>
+      <span>路段 <b id="edgeCount">--</b></span>
+      <span>3D Tiles <b id="tileStatus">加载中</b></span>
+    </div>
+
+    <!-- 今日天气卡片 -->
+    <div class="glass-card">
+      <div class="card-title">实时天气</div>
+      <div id="weatherLoading" style="font-size:11px;color:var(--text-secondary);text-align:center;padding:10px 0;">加载中...</div>
+      <div id="weatherContent" style="display:none;">
+        <div class="weather-main">
+          <div class="weather-icon" id="wIcon">&#9728;&#65039;</div>
+          <div class="temp-value" id="wTemp">--<sup>℃</sup></div>
+          <div class="weather-desc" id="wWeather">--</div>
+        </div>
+        <div class="weather-details">
+          <div class="detail-item">
+            <span class="detail-label">湿度</span>
+            <span class="detail-value" id="wHumidity">--</span>
+          </div>
+          <div class="detail-item">
+            <span class="detail-label">风向</span>
+            <span class="detail-value" id="wWind">--</span>
+          </div>
+          <div class="detail-item">
+            <span class="detail-label">风力</span>
+            <span class="detail-value" id="wPower">--</span>
+          </div>
+        </div>
+        <div class="forecast-select-area">
+          <label>天气预报 <span id="weatherTime" style="color:var(--ice-300);"></span></label>
+          <select id="forecastSelect">
+            <option value="live">当前实况</option>
+          </select>
+          <div id="forecastInfo"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 天气预报趋势图 -->
+    <div class="glass-card">
+      <div class="card-title">气温趋势</div>
+      <div id="forecastChart" class="forecast-chart-wrap"></div>
+    </div>
+  </aside>
+
+  <!-- ===== 底部控制面板 ===== -->
+  <div id="bottomPanel">
+    <!-- 环境分析统一面板 -->
+    <div class="bottom-section" id="analysisPanel" style="min-width: 260px;">
+      <!-- 三个圆形切换按钮 -->
+      <div class="analysis-switcher">
+        <button class="analysis-toggle active" data-panel="shadow" onclick="switchAnalysis('shadow', this)" title="日照分析">
+          &#9728;&#65039;
+          <span>日照</span>
+        </button>
+        <button class="analysis-toggle" data-panel="flood" onclick="switchAnalysis('flood', this)" title="积水模拟">
+          &#128167;
+          <span>积水</span>
+        </button>
+        <button class="analysis-toggle" data-panel="wind" onclick="switchAnalysis('wind', this)" title="风场模拟">
+          &#127744;
+          <span>风场</span>
+        </button>
+      </div>
+
+      <!-- 日照分析面板 -->
+      <div class="analysis-panel active" id="shadowPanel">
+        <div class="time-control">
+          <span>时间</span>
+          <span id="timeDisplay">12:00</span>
+          <input type="range" id="timeSlider" min="6" max="18" step="0.5" value="12">
+        </div>
+        <button id="btnAnalyze" class="glow-btn primary">执行阴影分析</button>
+        <div id="analyzeStatus" class="status-text"></div>
+        <button id="btnShowBoxes" class="glow-btn secondary" style="margin-top:4px;">显示全部包围盒</button>
+        <!-- 热暴露热力图 -->
+        <div id="heatmapSection" style="display:none;margin-top:8px;padding-top:6px;border-top:1px solid rgba(125,211,252,0.1);">
+          <div class="section-header">&#127777;&#65039; 热力图</div>
+          <div class="legend-items">
+            <div class="legend-item"><span class="legend-color" style="background:linear-gradient(to right,#22AA22,#FFD700,#FF4444);width:50px"></span> 低→高</div>
+          </div>
+          <button id="btnHeatmap" class="glow-btn">显示热力图</button>
+        </div>
+        <!-- 阴影图例 -->
+        <div id="shadeLegend" style="display:none;margin-top:6px;">
+          <div class="legend-items">
+            <div class="legend-item"><span class="legend-color" style="background:#FF4444"></span> 暴晒</div>
+            <div class="legend-item"><span class="legend-color" style="background:#FFA040"></span> 多晒</div>
+            <div class="legend-item"><span class="legend-color" style="background:#FFD700"></span> 半阴</div>
+            <div class="legend-item"><span class="legend-color" style="background:#88CC44"></span> 多阴</div>
+            <div class="legend-item"><span class="legend-color" style="background:#22AA22"></span> 阴凉</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 积水分析面板 -->
+      <div class="analysis-panel" id="floodPanel">
+        <div class="rain-control">
+          <span>降雨量 <b id="rainfallDisplay">50mm</b></span>
+          <input type="range" id="rainfallSlider" min="10" max="200" step="10" value="50">
+        </div>
+        <button id="btnFlood" class="glow-btn primary">执行积水分析</button>
+        <div id="floodStatus" class="status-text"></div>
+        <div id="floodLegend" style="display:none;margin-top:6px;">
+          <div class="legend-items">
+            <div class="legend-item"><span class="legend-color" style="background:#B3A64D"></span> 干燥</div>
+            <div class="legend-item"><span class="legend-color" style="background:#64B4FF"></span> 轻微</div>
+            <div class="legend-item"><span class="legend-color" style="background:#3282FF"></span> 中度</div>
+            <div class="legend-item"><span class="legend-color" style="background:#143CCA"></span> 严重</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 风场模拟面板 -->
+      <div class="analysis-panel" id="windPanel">
+        <div class="legend-items" style="margin-bottom:4px;">
+          <div class="legend-item"><span class="legend-color" style="background:linear-gradient(to right,#4488FF,#44DDAA,#FFD700,#FF4444);width:50px"></span> 静风→强风</div>
+        </div>
+        <button id="btnWind" class="glow-btn primary">模拟风场</button>
+        <div id="windStatus" class="status-text"></div>
+      </div>
+    </div>
+
+    <!-- 林荫导航 -->
+    <div class="bottom-section" id="navSection" style="display:none;min-width:280px;">
+      <div class="section-header"><span class="section-icon">&#129517;</span> 林荫导航</div>
+      <button id="btnStartNav" class="glow-btn">启动导航</button>
+      <div id="navPanel" style="display:none;">
+        <div class="nav-inputs">
+          <select id="navStartSel" class="nav-select"><option value="">-- 选择起点 --</option></select>
+          <select id="navEndSel" class="nav-select"><option value="">-- 选择终点 --</option></select>
+        </div>
+        <div class="nav-click-info">
+          <span>起点: <b id="navStartClick">点击地图</b></span>
+          <span>终点: <b id="navEndClick">点击地图</b></span>
+        </div>
+        <div class="ai-section">
+          <textarea id="aiChatInput" placeholder="AI 智能导航：例如 '我刚打完球，想买水...'"></textarea>
+          <button id="btnAiChat" class="glow-btn" style="margin-top:4px;">AI 智能推荐路径</button>
+          <div id="aiChatResult" style="display:none;"></div>
+        </div>
+        <div class="route-mode">
+          <label><input type="radio" name="routeMode" value="shortest" checked> 最短路径</label>
+          <label><input type="radio" name="routeMode" value="shadiest"> 最少暴晒</label>
+          <label><input type="radio" name="routeMode" value="coolest"> 最凉爽</label>
+          <label><input type="radio" name="routeMode" value="nsga"> NSGA-II</label>
+        </div>
+        <div class="btn-row">
+          <button id="btnCalcRoute" class="glow-btn primary">计算路线</button>
+          <button id="btnResetNav" class="glow-btn secondary">重置</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 右下角二维路网小地图 ===== -->
+  <div id="minimap">
+    <div class="minimap-title">二维路网总览</div>
+    <canvas id="minimapCanvas"></canvas>
+  </div>
+
+  <!-- ===== 右侧导航结果面板 ===== -->
+  <div id="rightPanel">
+    <div id="pathResult" style="display:none;" class="result-card">
+      <div class="result-inner">
+        <div style="font-size:10px;color:var(--ice-300);text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;font-weight:600;">导航结果</div>
+        <div id="pathSlots"></div>
+      </div>
+    </div>
+  </div>
+<script src="https://cesium.com/downloads/cesiumjs/releases/1.105/Build/Cesium/Cesium.js"></script>
+  <script src="road/roadGraph.js"></script>
+  <script>
+    window.CESIUM_BASE_URL = 'https://cesium.com/downloads/cesiumjs/releases/1.105/Build/Cesium/';
+
+    // ========== 全局状态 ==========
+    var viewer, tileset;
+    var tilesetLoaded = false;
+    var SHADOW_BOX_LEVEL = 6; // Level 6 ≈ 327 个，~65m 精度
+    var buildingFootprints = null; // 建筑足迹多边形（本地ENU坐标）[{parts:[[{x,y}...],...], h:number, name:string}]
+    var footprintsLoaded = false;
+    var lakePolygons = null;   // [{pts:[{x,y}...], cx, cy, radius}]
+    var treePolygons = null;   // [[{x,y}...], ...]
+    var surfaceFeaturesLoaded = false;
+    var edgeEntities = {};
+    var nodeEntities = {};
+    var currentShadowRatios = null;
+    var navState = { start: null, end: null, pathEntities: [], startMarker: null, endMarker: null };
+    var isAnalyzing = false;
+
+    // ========== 智谱 GLM API ==========
+    var ZHIPU_API_KEY = "2d8e511293aa45d38cb6595ab23392ab.AW2D2lC3HXzbAwMt";
+
+    // ========== 初始化 Cesium Viewer ==========
+    viewer = new Cesium.Viewer('cesiumContainer', {
+      animation: false,
+      timeline: false,
+      fullscreenButton: false,
+      homeButton: false,
+      sceneModePicker: false,
+      selectionIndicator: false,
+      infoBox: false,
+      navigationHelpButton: false,
+      baseLayerPicker: false,
+      geocoder: false,
+      skyBox: false,
+      imageryProvider: false,
+      terrainProvider: new Cesium.EllipsoidTerrainProvider(),
+      shadows: true
+    });
+
+    viewer.cesiumWidget.creditContainer.style.display = 'none';
+    viewer.scene.globe.enableLighting = true;
+    viewer.scene.globe.baseColor = new Cesium.Color(0.06, 0.09, 0.16, 1.0);
+    viewer.scene.backgroundColor = new Cesium.Color(0.04, 0.06, 0.11, 1.0);
+    viewer.scene.shadowMap.enabled = true;
+    viewer.scene.shadowMap.softShadows = true;
+    viewer.scene.shadowMap.normalShading = true;
+
+    // 设置初始时间（夏至日正午，北京时间 UTC+8）
+    var initialDate = new Date(2025, 6, 21, 12, 0, 0);
+    viewer.clock.currentTime = Cesium.JulianDate.fromDate(initialDate);
+    viewer.clock.shouldAnimate = false;
+
+    // ========== 加载 3D Tiles ==========
+    try {
+      tileset = viewer.scene.primitives.add(
+        new Cesium.Cesium3DTileset({
+          url: '3D_Tiles/tileset.json',
+          shadows: Cesium.ShadowMode.ENABLED
+        })
+      );
+
+      tileset.readyPromise.then(function () {
+        tilesetLoaded = true;
+        document.getElementById('tileStatus').textContent = '已加载';
+        document.getElementById('tileStatus').style.color = '#4ade80';
+
+        tileset.style = new Cesium.Cesium3DTileStyle({
+          color: 'color("white")',
+          show: true
+        });
+
+        // 预加载包围盒数据
+        loadAllTilesetBoxes();
+
+        viewer.zoomTo(tileset, new Cesium.HeadingPitchRange(
+          Cesium.Math.toRadians(0),
+          Cesium.Math.toRadians(-35),
+          800
+        ));
+
+        hideLoading();
+      }).otherwise(function (error) {
+        console.error('3D Tiles 加载失败:', error);
+        document.getElementById('tileStatus').textContent = '加载失败';
+        document.getElementById('tileStatus').style.color = '#ff6b6b';
+        flyToRoadNetwork();
+        hideLoading();
+      });
+    } catch (e) {
+      console.warn('3D Tiles 加载异常:', e);
+      document.getElementById('tileStatus').textContent = '不可用';
+      flyToRoadNetwork();
+      hideLoading();
+    }
+
+    // ========== 工具函数 ==========
+
+    function haversineDistance(c1, c2) {
+      var R = 6371000;
+      var dLat = Cesium.Math.toRadians(c2[1] - c1[1]);
+      var dLon = Cesium.Math.toRadians(c2[0] - c1[0]);
+      var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(Cesium.Math.toRadians(c1[1])) *
+        Math.cos(Cesium.Math.toRadians(c2[1])) *
+        Math.sin(dLon / 2) * Math.sin(dLon / 2);
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function interpolateAlongPolyline(coordinates, t) {
+      if (coordinates.length < 2) return coordinates[0];
+      var segLengths = [];
+      var totalLength = 0;
+      for (var i = 1; i < coordinates.length; i++) {
+        var d = haversineDistance(coordinates[i - 1], coordinates[i]);
+        segLengths.push(Math.max(d, 0.01));
+        totalLength += Math.max(d, 0.01);
+      }
+      if (totalLength < 0.01) return coordinates[0];
+      var target = t * totalLength;
+      var accum = 0;
+      for (var i = 0; i < segLengths.length; i++) {
+        if (accum + segLengths[i] >= target || i === segLengths.length - 1) {
+          var frac = (segLengths[i] > 0) ? (target - accum) / segLengths[i] : 0;
+          frac = Math.max(0, Math.min(1, frac));
+          return [
+            coordinates[i][0] + frac * (coordinates[i + 1][0] - coordinates[i][0]),
+            coordinates[i][1] + frac * (coordinates[i + 1][1] - coordinates[i][1])
+          ];
+        }
+        accum += segLengths[i];
+      }
+      return coordinates[coordinates.length - 1];
+    }
+
+    function shadowRatioToColor(ratio) {
+      var r, g, b;
+      if (ratio < 0.5) {
+        var t = ratio / 0.5;
+        r = 255;
+        g = Math.round(68 + t * (215 - 68));
+        b = Math.round(68 - t * 68);
+      } else {
+        var t = (ratio - 0.5) / 0.5;
+        r = Math.round(255 - t * (255 - 34));
+        g = Math.round(215 - t * (215 - 170));
+        b = Math.round(0 + t * 34);
+      }
+      return new Cesium.Color(r / 255, g / 255, b / 255, 0.95);
+    }
+
+    // ========== 阴影检测（建筑投影 + 缓冲区采样） ==========
+
+    // --- 包围盒加载（从 tileset.json 手动解析） ---
+    var cachedTileBoxes = null;
+    var tilesetTransformECEF = null;
+
+    function createECEFOBB(boxArray, transform) {
+      var localCenter = new Cesium.Cartesian3(boxArray[0], boxArray[1], boxArray[2]);
+      var halfAxes = new Cesium.Matrix3(
+        boxArray[3], boxArray[6], boxArray[9],
+        boxArray[4], boxArray[7], boxArray[10],
+        boxArray[5], boxArray[8], boxArray[11]
+      );
+      var ecefCenter = Cesium.Matrix4.multiplyByPoint(transform, localCenter, new Cesium.Cartesian3());
+      var rot = Cesium.Matrix4.getMatrix3(transform, new Cesium.Matrix3());
+      var ecefHalfAxes = Cesium.Matrix3.multiply(rot, halfAxes, new Cesium.Matrix3());
+      return new Cesium.OrientedBoundingBox(ecefCenter, ecefHalfAxes);
+    }
+
+    function collectBoxesFromJSON(node, transform) {
+      var results = [];
+      if (node.boundingVolume && node.boundingVolume.box) {
+        results.push(createECEFOBB(node.boundingVolume.box, transform));
+      }
+      if (node.children) {
+        node.children.forEach(function (child) {
+          results = results.concat(collectBoxesFromJSON(child, transform));
+        });
+      }
+      return results;
+    }
+
+    function loadAllTilesetBoxes(onDone) {
+      var rootTile = tileset._root;
+      if (!rootTile) return;
+      var transform = rootTile.computedTransform || rootTile.transform;
+      if (!transform) return;
+      tilesetTransformECEF = transform.clone ? transform.clone() : new Cesium.Matrix4(
+        transform[0], transform[1], transform[2], transform[3],
+        transform[4], transform[5], transform[6], transform[7],
+        transform[8], transform[9], transform[10], transform[11],
+        transform[12], transform[13], transform[14], transform[15]
+      );
+
+      cachedTileBoxes = [];
+      var pending = 0;
+
+      var files = [
+        '3D_Tiles/tileset.json',
+        '3D_Tiles/Data/BlockAB/tileset.json',
+        '3D_Tiles/Data/BlockAY/tileset.json',
+        '3D_Tiles/Data/BlockXB/tileset.json',
+        '3D_Tiles/Data/BlockXY/tileset.json'
+      ];
+      pending = files.length;
+
+      // 递归走到指定层级时收集包围盒
+      function walkToLevel(node, depth) {
+        if (depth === SHADOW_BOX_LEVEL) {
+          if (node.boundingVolume && node.boundingVolume.box) {
+            cachedTileBoxes.push(createECEFOBB(node.boundingVolume.box, tilesetTransformECEF));
+          }
+          return;
+        }
+        if (node.children) {
+          node.children.forEach(function (child) { walkToLevel(child, depth + 1); });
+        }
+      }
+
+      files.forEach(function (url) {
+        fetch(url)
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            if (data.root) walkToLevel(data.root, 0);
+            pending--;
+            if (pending === 0) {
+              console.log('阴影分析：已加载 Level ' + SHADOW_BOX_LEVEL + ' 包围盒 ' + cachedTileBoxes.length + ' 个');
+              if (onDone) onDone();
+            }
+          })
+          .catch(function (e) {
+            console.warn('加载包围盒失败:', url, e);
+            pending--;
+            if (pending === 0 && onDone) onDone();
+          });
+      });
+    }
+
+    // --- 建筑足迹加载（GeoJSON → 本地 ENU 多边形） ---
+    function loadBuildingFootprints(onDone) {
+      fetch('footprint/Future_City_Buildings.geojson')
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          buildingFootprints = [];
+          data.features.forEach(function (f) {
+            var height = f.properties.MEAN_Height_1 || 0;
+            if (height < 1) return;
+            var parts = [];
+            var geom = f.geometry;
+            var rings;
+            if (geom.type === 'Polygon') {
+              rings = geom.coordinates;
+            } else if (geom.type === 'MultiPolygon') {
+              rings = [];
+              geom.coordinates.forEach(function (poly) { rings = rings.concat(poly); });
+            }
+            if (rings) {
+              rings.forEach(function (ring) {
+                if (ring.length < 3) return;
+                var pts = ring.map(function (c) { return lonlatToLocal(c[0], c[1]); });
+                parts.push(pts);
+              });
+            }
+            if (parts.length > 0) {
+              buildingFootprints.push({ parts: parts, h: height, name: f.properties.name1 || '' });
+            }
+          });
+          footprintsLoaded = true;
+          buildBuildingNameMap();
+          console.log('[风场] 加载建筑足迹: ' + buildingFootprints.length + ' 栋建筑');
+          if (onDone) onDone();
+        })
+        .catch(function (e) {
+          console.error('[风场] 加载建筑足迹失败:', e);
+          if (onDone) onDone();
+        });
+    }
+
+    // --- 地表要素加载（湖泊 + 树林） ---
+    function loadSurfaceFeatures(onDone) {
+      var pending = 2;
+      lakePolygons = [];
+      treePolygons = [];
+
+      function parseRingsToPts(geometry) {
+        var rings;
+        if (geometry.type === 'Polygon') rings = geometry.coordinates;
+        else if (geometry.type === 'MultiPolygon') {
+          rings = [];
+          geometry.coordinates.forEach(function (poly) { rings = rings.concat(poly); });
+        }
+        return rings || [];
+      }
+
+      function checkDone() {
+        pending--;
+        if (pending === 0) {
+          surfaceFeaturesLoaded = true;
+          console.log('[风场] 地表要素: 湖泊 ' + lakePolygons.length + ' 个, 树林 ' + treePolygons.length + ' 块');
+          if (onDone) onDone();
+        }
+      }
+
+      fetch('footprint/Future_City_lake.geojson')
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          data.features.forEach(function (f) {
+            var rings = parseRingsToPts(f.geometry);
+            rings.forEach(function (ring) {
+              if (ring.length < 3) return;
+              var pts = ring.map(function (c) { return lonlatToLocal(c[0], c[1]); });
+              var cx = 0, cy = 0;
+              pts.forEach(function (p) { cx += p.x; cy += p.y; });
+              cx /= pts.length; cy /= pts.length;
+              var maxR = 0;
+              pts.forEach(function (p) { var d = Math.sqrt((p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy)); if (d > maxR) maxR = d; });
+              lakePolygons.push({ pts: pts, cx: cx, cy: cy, radius: maxR });
+            });
+          });
+          checkDone();
+        })
+        .catch(function (e) { console.warn('[风场] 湖泊加载失败:', e); checkDone(); });
+
+      fetch('footprint/Future_City_tree.geojson')
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          data.features.forEach(function (f) {
+            var rings = parseRingsToPts(f.geometry);
+            rings.forEach(function (ring) {
+              if (ring.length < 3) return;
+              var pts = ring.map(function (c) { return lonlatToLocal(c[0], c[1]); });
+              treePolygons.push(pts);
+            });
+          });
+          checkDone();
+        })
+        .catch(function (e) { console.warn('[风场] 树林加载失败:', e); checkDone(); });
+    }
+
+    // --- 包围盒可视化（全部 2597 个，按区分色） ---
+    var boxVisible = false;
+    var boxPrimitives = []; // 存放 PolylineCollection 和 Entity
+
+    var BLOCK_LINE_COLORS = {
+      Root:    Cesium.Color.WHITE.withAlpha(0.85),
+      BlockAB: Cesium.Color.fromCssColorString('#FF6B6B').withAlpha(0.75),
+      BlockAY: Cesium.Color.fromCssColorString('#4ECDC4').withAlpha(0.75),
+      BlockXB: Cesium.Color.fromCssColorString('#6BCB77').withAlpha(0.75),
+      BlockXY: Cesium.Color.fromCssColorString('#FFE66D').withAlpha(0.75)
+    };
+    var BLOCK_FACE_COLORS = {
+      Root:    Cesium.Color.WHITE.withAlpha(0.08),
+      BlockAB: Cesium.Color.fromCssColorString('#FF6B6B').withAlpha(0.06),
+      BlockAY: Cesium.Color.fromCssColorString('#4ECDC4').withAlpha(0.06),
+      BlockXB: Cesium.Color.fromCssColorString('#6BCB77').withAlpha(0.06),
+      BlockXY: Cesium.Color.fromCssColorString('#FFE66D').withAlpha(0.06)
+    };
+
+    // 从 OBB 提取 8 个 ECEF 角点
+    function getOBBCornersECEF(obb) {
+      var c = obb.center, h = obb.halfAxes;
+      var corners = [];
+      for (var sx = -1; sx <= 1; sx += 2)
+        for (var sy = -1; sy <= 1; sy += 2)
+          for (var sz = -1; sz <= 1; sz += 2)
+            corners.push(new Cesium.Cartesian3(
+              c.x + sx * h[0] + sy * h[1] + sz * h[2],
+              c.y + sx * h[3] + sy * h[4] + sz * h[5],
+              c.z + sx * h[6] + sy * h[7] + sz * h[8]
+            ));
+      return corners;
+    }
+
+    // 递归收集指定层级的包围盒
+    function collectBoxesAtLevel(node, blockName, transform, results, depth, targetLevel) {
+      if (depth === targetLevel) {
+        if (node.boundingVolume && node.boundingVolume.box) {
+          results.push({
+            obb: createECEFOBB(node.boundingVolume.box, transform),
+            block: blockName
+          });
+        }
+        return;
+      }
+      if (node.children) {
+        node.children.forEach(function (child) {
+          collectBoxesAtLevel(child, blockName, transform, results, depth + 1, targetLevel);
+        });
+      }
+    }
+
+    // 从所有 tileset 文件加载包围盒
+    function loadAllBoxesForViz(callback) {
+      if (!tilesetTransformECEF) {
+        alert('请等待 3D 模型加载完成');
+        return;
+      }
+      var allBoxes = [];
+      var pending = 0;
+
+      var files = [
+        { url: '3D_Tiles/tileset.json', name: 'Root' },
+        { url: '3D_Tiles/Data/BlockAB/tileset.json', name: 'BlockAB' },
+        { url: '3D_Tiles/Data/BlockAY/tileset.json', name: 'BlockAY' },
+        { url: '3D_Tiles/Data/BlockXB/tileset.json', name: 'BlockXB' },
+        { url: '3D_Tiles/Data/BlockXY/tileset.json', name: 'BlockXY' }
+      ];
+
+      pending = files.length;
+
+      files.forEach(function (f) {
+        fetch(f.url)
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            if (data.root) collectBoxesAtLevel(data.root, f.name, tilesetTransformECEF, allBoxes, 0, SHADOW_BOX_LEVEL);
+            pending--;
+            if (pending === 0) callback(allBoxes);
+          })
+          .catch(function (e) {
+            console.warn('加载失败: ' + f.url, e);
+            pending--;
+            if (pending === 0) callback(allBoxes);
+          });
+      });
+    }
+
+    function drawAllBoxes() {
+      clearAllBoxes();
+      var btn = document.getElementById('btnShowBoxes');
+      btn.textContent = '加载中...';
+      btn.disabled = true;
+
+      loadAllBoxesForViz(function (allBoxes) {
+        console.log('共加载 ' + allBoxes.length + ' 个包围盒');
+
+        // 按块分组统计
+        var counts = {};
+        allBoxes.forEach(function (b) { counts[b.block] = (counts[b.block] || 0) + 1; });
+        Object.keys(counts).forEach(function (k) {
+          console.log('  ' + k + ': ' + counts[k] + ' 个');
+        });
+
+        // ---- 用 PolylineCollection 高效绘制线框 ----
+        // 每个块一个 Collection，共享材质颜色
+        var blockNames = Object.keys(BLOCK_LINE_COLORS);
+        blockNames.forEach(function (bName) {
+          var lineColor = BLOCK_LINE_COLORS[bName];
+          var faceColor = BLOCK_FACE_COLORS[bName];
+          var blockBoxes = allBoxes.filter(function (b) { return b.block === bName; });
+          if (blockBoxes.length === 0) return;
+
+          var coll = new Cesium.PolylineCollection();
+          blockBoxes.forEach(function (item) {
+            var cn = getOBBCornersECEF(item.obb);
+            // 底面环
+            coll.add({ positions: [cn[0], cn[1], cn[3], cn[2], cn[0]], width: 1.2 });
+            // 顶面环
+            coll.add({ positions: [cn[4], cn[5], cn[7], cn[6], cn[4]], width: 1.2 });
+            // 4 条竖边
+            coll.add({ positions: [cn[0], cn[4]], width: 1.2 });
+            coll.add({ positions: [cn[1], cn[5]], width: 1.2 });
+            coll.add({ positions: [cn[2], cn[6]], width: 1.2 });
+            coll.add({ positions: [cn[3], cn[7]], width: 1.2 });
+          });
+          coll.material = Cesium.Material.fromType('Color', { color: lineColor });
+          viewer.scene.primitives.add(coll);
+          boxPrimitives.push(coll);
+        });
+
+        // ---- 为4个顶级块和 Root 绘制半透明面 + 标签（用于识别） ----
+        var labelBoxes = allBoxes.filter(function (b) {
+          return b.block === 'Root' ||
+            (b.block !== 'Root' && cachedTileBoxes && cachedTileBoxes.some(function (tb) {
+              return tb.center && b.obb.center &&
+                Math.abs(tb.center.x - b.obb.center.x) < 1 &&
+                Math.abs(tb.center.y - b.obb.center.y) < 1 &&
+                Math.abs(tb.center.z - b.obb.center.z) < 1;
+            }));
+        });
+
+        // 如果匹配不到，至少显示 Root 的
+        if (labelBoxes.length === 0) {
+          labelBoxes = allBoxes.filter(function (b) { return b.block === 'Root'; });
+        }
+
+        // 只取前 5 个（Root + 4 个 Block）做标签
+        var FACE_IDX = [[0,1,3,2],[4,5,7,6],[0,1,5,4],[2,3,7,6],[0,2,6,4],[1,3,7,5]];
+        viewer.entities.suspendEvents();
+        labelBoxes.slice(0, 6).forEach(function (item, idx) {
+          var cn = getOBBCornersECEF(item.obb);
+          var faceColor = BLOCK_FACE_COLORS[item.block] || Cesium.Color.WHITE.withAlpha(0.1);
+          var lineColor = BLOCK_LINE_COLORS[item.block] || Cesium.Color.WHITE;
+
+          FACE_IDX.forEach(function (fi) {
+            var e = viewer.entities.add({
+              polygon: {
+                hierarchy: new Cesium.PolygonHierarchy([cn[fi[0]], cn[fi[1]], cn[fi[3]], cn[fi[2]]]),
+                perPositionHeight: true,
+                material: faceColor,
+                outline: true,
+                outlineColor: lineColor,
+                outlineWidth: 2
+              }
+            });
+            boxPrimitives.push(e);
+          });
+
+          // 标签放在最高角点
+          var topCn = cn[0];
+          for (var k = 1; k < cn.length; k++) { if (cn[k].z > topCn.z) topCn = cn[k]; }
+          var lbl = viewer.entities.add({
+            position: topCn,
+            label: {
+              text: item.block + (item.block === 'Root' ? '' : ' (Block)'),
+              font: '14px Microsoft YaHei',
+              fillColor: lineColor,
+              style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+              outlineWidth: 2,
+              outlineColor: Cesium.Color.BLACK.withAlpha(0.7),
+              verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+              pixelOffset: new Cesium.Cartesian2(0, -8),
+              disableDepthTestDistance: Number.POSITIVE_INFINITY
+            }
+          });
+          boxPrimitives.push(lbl);
+        });
+        viewer.entities.resumeEvents();
+
+        boxVisible = true;
+        btn.textContent = '隐藏包围盒';
+        btn.disabled = false;
+        document.getElementById('analyzeStatus').textContent =
+          '已显示 ' + allBoxes.length + ' 个包围盒';
+      });
+    }
+
+    function clearAllBoxes() {
+      boxPrimitives.forEach(function (p) {
+        // PolylineCollection 用 primitives.remove，Entity 用 entities.remove
+        if (p instanceof Cesium.Entity) {
+          viewer.entities.remove(p);
+        } else {
+          viewer.scene.primitives.remove(p);
+        }
+      });
+      boxPrimitives = [];
+      boxVisible = false;
+      document.getElementById('btnShowBoxes').textContent = '显示全部包围盒';
+    }
+
+    document.getElementById('btnShowBoxes').addEventListener('click', function () {
+      if (boxVisible) {
+        clearAllBoxes();
+      } else {
+        drawAllBoxes();
+      }
+    });
+
+    // --- 本地 ENU 坐标系（东-北-天） ---
+    var LOCAL_ORIGIN = { lon: 114.613, lat: 30.459 };
+    var localOriginECEF = Cesium.Cartesian3.fromDegrees(LOCAL_ORIGIN.lon, LOCAL_ORIGIN.lat, 0);
+    var _latR = Cesium.Math.toRadians(LOCAL_ORIGIN.lat);
+    var _lonR = Cesium.Math.toRadians(LOCAL_ORIGIN.lon);
+    var _sLat = Math.sin(_latR), _cLat = Math.cos(_latR);
+    var _sLon = Math.sin(_lonR), _cLon = Math.cos(_lonR);
+
+    function ecefToLocal(pt) {
+      var dx = pt.x - localOriginECEF.x, dy = pt.y - localOriginECEF.y, dz = pt.z - localOriginECEF.z;
+      return {
+        x: -_sLon * dx + _cLon * dy,
+        y: -_sLat * _cLon * dx - _sLat * _sLon * dy + _cLat * dz,
+        z: _cLat * _cLon * dx + _cLat * _sLon * dy + _sLat * dz
+      };
+    }
+
+    function ecefVecToLocal(v) {
+      return {
+        x: -_sLon * v.x + _cLon * v.y,
+        y: -_sLat * _cLon * v.x - _sLat * _sLon * v.y + _cLat * v.z,
+        z: _cLat * _cLon * v.x + _cLat * _sLon * v.y + _sLat * v.z
+      };
+    }
+
+    function lonlatToLocal(lon, lat) {
+      return ecefToLocal(Cesium.Cartesian3.fromDegrees(lon, lat, 0));
+    }
+
+    // --- OBB 8 个角点 ---
+    function getOBBCorners(obb) {
+      var c = obb.center, h = obb.halfAxes;
+      var corners = [];
+      for (var sx = -1; sx <= 1; sx += 2)
+        for (var sy = -1; sy <= 1; sy += 2)
+          for (var sz = -1; sz <= 1; sz += 2)
+            corners.push({
+              x: c.x + sx * h[0] + sy * h[1] + sz * h[2],
+              y: c.y + sx * h[3] + sy * h[4] + sz * h[5],
+              z: c.z + sx * h[6] + sy * h[7] + sz * h[8]
+            });
+      return corners;
+    }
+
+    // --- 凸包（Andrew 单调链） ---
+    function convexHull2D(pts) {
+      var points = pts.slice().sort(function (a, b) { return a.x - b.x || a.y - b.y; });
+      var n = points.length;
+      if (n <= 2) return points.slice();
+      function cross(O, A, B) { return (A.x - O.x) * (B.y - O.y) - (A.y - O.y) * (B.x - O.x); }
+      var lower = [];
+      for (var i = 0; i < n; i++) {
+        while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], points[i]) <= 0) lower.pop();
+        lower.push(points[i]);
+      }
+      var upper = [];
+      for (var i = n - 1; i >= 0; i--) {
+        while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], points[i]) <= 0) upper.pop();
+        upper.push(points[i]);
+      }
+      lower.pop(); upper.pop();
+      return lower.concat(upper);
+    }
+
+    // --- 点在凸多边形内（CCW 顺序） ---
+    function pointInConvexPoly(px, py, poly) {
+      var n = poly.length;
+      if (n < 3) return false;
+      for (var i = 0; i < n; i++) {
+        var j = (i + 1) % n;
+        if ((poly[j].x - poly[i].x) * (py - poly[i].y) - (poly[j].y - poly[i].y) * (px - poly[i].x) < 0)
+          return false;
+      }
+      return true;
+    }
+
+    // --- 太阳方向计算（手动天文公式，直接得到本地 ENU 方向） ---
+    var CAMPUS_LON = 114.613;  // 校园经度
+    var CAMPUS_LAT = 30.459;   // 校园纬度
+
+    function computeSunDirectionENU(julianDate) {
+      var d = Cesium.JulianDate.toDate(julianDate);
+
+      // UTC 时间（小时）
+      var utcH = d.getUTCHours() + d.getUTCMinutes() / 60 + d.getUTCSeconds() / 3600;
+
+      // 一年中的天数
+      var startOfYear = Date.UTC(d.getUTCFullYear(), 0, 1);
+      var dayOfYear = Math.floor((d.getTime() - startOfYear) / 86400000) + 1;
+
+      // 太阳赤纬角（Cooper 公式）
+      var declination = Cesium.Math.toRadians(23.45 * Math.sin(Cesium.Math.toRadians(360 * (dayOfYear - 81) / 365)));
+
+      // 太阳时角（基于经度的真太阳时）
+      var solarHours = utcH + CAMPUS_LON / 15; // 太阳时 ≈ UTC + lon/15
+      var hourAngle = Cesium.Math.toRadians(15 * (solarHours - 12));
+
+      var lat = Cesium.Math.toRadians(CAMPUS_LAT);
+
+      // 太阳高度角
+      var sinElev = Math.sin(lat) * Math.sin(declination) +
+                    Math.cos(lat) * Math.cos(declination) * Math.cos(hourAngle);
+      var elevation = Math.asin(Math.max(-1, Math.min(1, sinElev)));
+
+      // 太阳方位角（从北顺时针）
+      var cosElev = Math.cos(elevation);
+      var cosAz = cosElev > 0.001
+        ? (Math.sin(declination) - Math.sin(lat) * Math.sin(elevation)) / (Math.cos(lat) * cosElev)
+        : 0;
+      cosAz = Math.max(-1, Math.min(1, cosAz));
+      var azimuth = Math.acos(cosAz);
+      if (hourAngle > 0) azimuth = 2 * Math.PI - azimuth;
+
+      // ENU 方向向量（从观测者指向太阳）
+      return {
+        x: Math.cos(elevation) * Math.sin(azimuth),  // East
+        y: Math.cos(elevation) * Math.cos(azimuth),  // North
+        z: Math.sin(elevation)                        // Up
+      };
+    }
+
+    // --- 计算所有建筑的地面阴影多边形 ---
+    function computeShadowPolygons() {
+      console.log('--- computeShadowPolygons ---');
+      console.log('cachedTileBoxes:', cachedTileBoxes ? cachedTileBoxes.length : 'null');
+
+      if (!cachedTileBoxes || cachedTileBoxes.length === 0) {
+        console.log('错误：cachedTileBoxes 为空！');
+        return [];
+      }
+
+      // 直接在本地 ENU 中计算太阳方向
+      var sd = computeSunDirectionENU(viewer.clock.currentTime);
+      var elevDeg = Math.asin(Math.max(-1, Math.min(1, sd.z))) * 180 / Math.PI;
+      var azDeg = Math.atan2(sd.x, sd.y) * 180 / Math.PI;
+      if (azDeg < 0) azDeg += 360;
+
+      console.log('太阳方向 ENU: E=' + sd.x.toFixed(3) + ' N=' + sd.y.toFixed(3) + ' U=' + sd.z.toFixed(3) +
+        ' 仰角=' + elevDeg.toFixed(1) + '° 方位=' + azDeg.toFixed(1) + '°');
+
+      if (sd.z < 0.03) {
+        console.log('太阳在地平线以下，无阴影');
+        return [];
+      }
+
+      var polygons = [];
+
+      for (var b = 0; b < cachedTileBoxes.length; b++) {
+        var obb = cachedTileBoxes[b];
+        var cornersECEF = getOBBCorners(obb);
+        var projected = [];
+        var minU = Infinity, maxU = -Infinity;
+
+        for (var ci = 0; ci < cornersECEF.length; ci++) {
+          var lp = ecefToLocal(cornersECEF[ci]);
+          if (lp.z > maxU) maxU = lp.z;
+          if (lp.z < minU) minU = lp.z;
+          if (lp.z < 0) continue; // 地面以下的角点不投影
+          var t = lp.z / sd.z;
+          projected.push({ x: lp.x - t * sd.x, y: lp.y - t * sd.y });
+        }
+
+        console.log('盒' + b + ': 高度范围 ' + minU.toFixed(1) + ' ~ ' + maxU.toFixed(1) + 'm | 投影点=' + projected.length + '/8');
+
+        if (projected.length < 3) continue;
+        var hull = convexHull2D(projected);
+        if (hull.length >= 3) polygons.push(hull);
+      }
+
+      console.log('生成 ' + polygons.length + ' 个阴影多边形');
+      return polygons;
+    }
+
+    // --- 缓冲区采样 ---
+    var BUFFER_WIDTH = 3;       // 道路单侧缓冲宽度（米）
+    var SAMPLE_SPACING = 5;     // 纵向采样间距（米）
+    var TRANSVERSE_COUNT = 5;   // 横向采样数
+
+    function generateBufferSamples(edge) {
+      var coords = edge.coordinates;
+      if (coords.length < 2) return [];
+      var local = coords.map(function (c) { return lonlatToLocal(c[0], c[1]); });
+
+      // 计算累计段长
+      var segs = [], totalLen = 0;
+      for (var i = 1; i < local.length; i++) {
+        var dx = local[i].x - local[i - 1].x, dy = local[i].y - local[i - 1].y;
+        var len = Math.sqrt(dx * dx + dy * dy);
+        segs.push(Math.max(len, 0.01));
+        totalLen += Math.max(len, 0.01);
+      }
+
+      var numLong = Math.max(2, Math.ceil(totalLen / SAMPLE_SPACING));
+      var offsets = [];
+      for (var k = 0; k < TRANSVERSE_COUNT; k++)
+        offsets.push(-BUFFER_WIDTH + 2 * BUFFER_WIDTH * k / (TRANSVERSE_COUNT - 1));
+
+      var samples = [];
+      for (var li = 0; li < numLong; li++) {
+        var t = numLong === 1 ? 0.5 : li / (numLong - 1);
+        var target = t * totalLen, accum = 0, si = 0;
+        for (var s = 0; s < segs.length; s++) {
+          if (accum + segs[s] >= target) { si = s; break; }
+          accum += segs[s];
+          if (s === segs.length - 1) si = s;
+        }
+        var frac = segs[si] > 0.01 ? (target - accum) / segs[si] : 0;
+        frac = Math.max(0, Math.min(1, frac));
+
+        var px = local[si].x + frac * (local[si + 1].x - local[si].x);
+        var py = local[si].y + frac * (local[si + 1].y - local[si].y);
+
+        var dx = local[si + 1].x - local[si].x, dy = local[si + 1].y - local[si].y;
+        var segLen = Math.sqrt(dx * dx + dy * dy);
+        if (segLen < 0.01) { dx = 1; dy = 0; segLen = 1; }
+        var perpX = -dy / segLen, perpY = dx / segLen;
+
+        for (var k = 0; k < offsets.length; k++)
+          samples.push({ x: px + offsets[k] * perpX, y: py + offsets[k] * perpY });
+      }
+      return samples;
+    }
+
+    function isLocalPointInShadow(lx, ly, polygons) {
+      for (var i = 0; i < polygons.length; i++) {
+        if (pointInConvexPoly(lx, ly, polygons[i])) return true;
+      }
+      return false;
+    }
+
+    // ========== 阴影分析主流程 ==========
+
+    function runShadowAnalysis(onComplete) {
+      if (!cachedTileBoxes || cachedTileBoxes.length === 0) {
+        document.getElementById('analyzeStatus').textContent = '正在加载 Level ' + SHADOW_BOX_LEVEL + ' 包围盒...';
+        loadAllTilesetBoxes(function () {
+          if (!cachedTileBoxes || cachedTileBoxes.length === 0) {
+            document.getElementById('analyzeStatus').textContent = '未检测到建筑数据，请等待模型加载后重试';
+            isAnalyzing = false;
+            document.getElementById('btnAnalyze').disabled = false;
+            return;
+          }
+          doAnalysis(onComplete);
+        });
+      } else {
+        doAnalysis(onComplete);
+      }
+    }
+
+    function doAnalysis(onComplete) {
+      var t0 = performance.now();
+
+      // 1. 计算阴影多边形
+      var polygons = computeShadowPolygons();
+      console.log('阴影多边形数量:', polygons.length);
+
+      if (polygons.length === 0) {
+        var allSunny = {};
+        graphEdges.forEach(function (edge) { allSunny[edge.id] = 0; });
+        updateAllEdgeColors(allSunny);
+
+        console.log('===== 阴影分析结果 =====');
+        console.log('无阴影多边形，全部暴晒');
+        console.log('========================');
+
+        onComplete(allSunny);
+        return;
+      }
+
+      // 2. 对每条边进行缓冲区采样 + 阴影判断（纯数学运算，瞬间完成）
+      var edgeShadowRatios = {};
+      var totalSamples = 0;
+
+      graphEdges.forEach(function (edge) {
+        var samples = generateBufferSamples(edge);
+        if (samples.length === 0) { edgeShadowRatios[edge.id] = 0; return; }
+        var shaded = 0;
+        for (var i = 0; i < samples.length; i++) {
+          if (isLocalPointInShadow(samples[i].x, samples[i].y, polygons)) shaded++;
+        }
+        edgeShadowRatios[edge.id] = shaded / samples.length;
+        totalSamples += samples.length;
+      });
+
+      var elapsed = ((performance.now() - t0) / 1000).toFixed(2);
+
+      // 3. 调试输出
+      console.log('===== 阴影分析结果 =====');
+      console.log('阴影多边形:', polygons.length, '个 | 总采样点:', totalSamples, '| 耗时:', elapsed, '秒');
+      var shadeCount = 0, partialCount = 0, sunnyCount = 0;
+      graphEdges.forEach(function (edge) {
+        var ratio = edgeShadowRatios[edge.id] || 0;
+        var pct = (ratio * 100).toFixed(0);
+        var tag = ratio >= 0.7 ? '阴凉' : ratio >= 0.3 ? '半阴' : '暴晒';
+        if (ratio >= 0.7) shadeCount++;
+        else if (ratio >= 0.3) partialCount++;
+        else sunnyCount++;
+        console.log(edge.id + ' (' + edge.from + '→' + edge.to + ') 长:' + edge.length.toFixed(1) + 'm 阴影占比:' + pct + '% [' + tag + ']');
+      });
+      console.log('统计: 阴凉(' + shadeCount + ') 半阴(' + partialCount + ') 暴晒(' + sunnyCount + ')');
+      console.log('========================');
+
+      updateAllEdgeColors(edgeShadowRatios);
+
+      // 缓存阴影多边形用于热力图，并清除旧热力图
+      cachedPolygons = polygons;
+      preloadedData = {};
+      if (heatmapEntities.length > 0) {
+        clearHeatmap();
+        heatmapVisible = false;
+        document.getElementById('btnHeatmap').textContent = '显示热力图';
+        document.getElementById('timeSlider').step = 0.5;
+      }
+
+      onComplete(edgeShadowRatios);
+    }
+
+    // ========== 路网边着色 ==========
+
+    function updateAllEdgeColors(ratios) {
+      graphEdges.forEach(function (edge) {
+        var entity = edgeEntities[edge.id];
+        if (!entity) return;
+        var ratio = ratios[edge.id] || 0;
+        var color = shadowRatioToColor(ratio);
+        entity.polyline.material = new Cesium.ColorMaterialProperty(color);
+        entity.polyline.width = 5;
+      });
+    }
+
+    function resetEdgeColors() {
+      graphEdges.forEach(function (edge) {
+        var entity = edgeEntities[edge.id];
+        if (!entity) return;
+        entity.polyline.material = new Cesium.ColorMaterialProperty(Cesium.Color.fromCssColorString('#FFD700').withAlpha(0.9));
+        entity.polyline.width = 3.5;
+      });
+    }
+
+    // ========== 3D 热暴露热力图（平滑曲面 + 生长动画） ==========
+
+    var heatmapEntities = [];
+    var heatmapVisible = false;
+    var cachedPolygons = null;
+    var cachedGridData = null; // 缓存网格数据用于动画
+    var HEATMAP_GRID_SIZE = 12;
+    var HEATMAP_ALPHA = 0.55;
+    var HEATMAP_BLUR_PASSES = 4;
+    var HEATMAP_BASE_HEIGHT = 8;
+    var HEATMAP_MAX_HEIGHT = 90;
+    var heatmapAnimId = null;
+
+    // HSL 插值颜色：绿(120°) → 黄(50°) → 红(0°)，过渡更自然
+    function exposureToColor(exposure) {
+      var hue = 120 * (1 - exposure);       // 120°=绿 → 0°=红
+      var sat = 0.85;
+      var light = 0.45 + 0.1 * exposure;    // 红色稍亮一点
+      return Cesium.Color.fromCssColorString('hsla(' + hue.toFixed(0) + ',' + (sat * 100).toFixed(0) + '%,' + (light * 100).toFixed(0) + '%,' + HEATMAP_ALPHA + ')');
+    }
+
+    function localToLonLat(lx, ly) {
+      var lat = LOCAL_ORIGIN.lat + (ly / 6371000) * (180 / Math.PI);
+      var lon = LOCAL_ORIGIN.lon + (lx / (6371000 * Math.cos(_latR))) * (180 / Math.PI);
+      return { lon: lon, lat: lat };
+    }
+
+    function gaussianBlur(grid, rows, cols) {
+      var kernel = [1, 2, 1, 2, 4, 2, 1, 2, 1];
+      var result = [];
+      for (var r = 0; r < rows; r++) {
+        result[r] = [];
+        for (var c = 0; c < cols; c++) {
+          var sum = 0, w = 0;
+          for (var dr = -1; dr <= 1; dr++) {
+            for (var dc = -1; dc <= 1; dc++) {
+              var rr = r + dr, cc = c + dc;
+              if (rr >= 0 && rr < rows && cc >= 0 && cc < cols) {
+                var k = kernel[(dr + 1) * 3 + (dc + 1)];
+                sum += grid[rr][cc] * k;
+                w += k;
+              }
+            }
+          }
+          result[r][c] = sum / w;
+        }
+      }
+      return result;
+    }
+
+    // 缓动函数：先慢后快再慢
+    function easeInOutCubic(t) {
+      return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    }
+
+    function buildHeatmapData(polygons) {
+      // 路网范围
+      var minE = Infinity, maxE = -Infinity, minN = Infinity, maxN = -Infinity;
+      graphNodes.forEach(function (n) {
+        var lp = lonlatToLocal(n.lon, n.lat);
+        if (lp.x < minE) minE = lp.x;
+        if (lp.x > maxE) maxE = lp.x;
+        if (lp.y < minN) minN = lp.y;
+        if (lp.y > maxN) maxN = lp.y;
+      });
+      var PAD = 25;
+      minE -= PAD; minN -= PAD; maxE += PAD; maxN += PAD;
+
+      var gs = HEATMAP_GRID_SIZE;
+      var cols = Math.ceil((maxE - minE) / gs) + 1;
+      var rows = Math.ceil((maxN - minN) / gs) + 1;
+      console.log('热力图网格: ' + cols + '×' + rows);
+
+      var t0 = performance.now();
+
+      // 1. 计算暴露度网格（3×3 子采样）
+      var SUB_OFF = [-gs * 0.3, 0, gs * 0.3];
+      var grid = [];
+      for (var r = 0; r < rows; r++) {
+        grid[r] = [];
+        for (var c = 0; c < cols; c++) {
+          var x = minE + c * gs, y = minN + r * gs;
+          var sunny = 0, total = 0;
+          for (var si = 0; si < 3; si++)
+            for (var sj = 0; sj < 3; sj++, total++)
+              if (!isLocalPointInShadow(x + SUB_OFF[si], y + SUB_OFF[sj], polygons)) sunny++;
+          grid[r][c] = sunny / total;
+        }
+      }
+
+      // 2. 多轮高斯平滑
+      for (var p = 0; p < HEATMAP_BLUR_PASSES; p++)
+        grid = gaussianBlur(grid, rows, cols);
+
+      var elapsed = ((performance.now() - t0) / 1000).toFixed(2);
+      console.log('热力图数据准备完成 | 耗时: ' + elapsed + 's');
+
+      return { grid: grid, rows: rows, cols: cols, minE: minE, minN: minN, gs: gs };
+    }
+
+    function createHeatmapEntities(data, progress) {
+      var grid = data.grid, rows = data.rows, cols = data.cols;
+      var minE = data.minE, minN = data.minN, gs = data.gs;
+      var ep = easeInOutCubic(progress);
+      var range = HEATMAP_MAX_HEIGHT - HEATMAP_BASE_HEIGHT;
+
+      // 批量操作：暂停事件避免逐个触发渲染
+      viewer.entities.suspendEvents();
+
+      // 先清除旧的
+      for (var i = 0; i < heatmapEntities.length; i++) {
+        viewer.entities.remove(heatmapEntities[i]);
+      }
+      heatmapEntities = [];
+
+      for (var r = 0; r < rows - 1; r++) {
+        for (var c = 0; c < cols - 1; c++) {
+          var e00 = grid[r][c], e10 = grid[r][c + 1];
+          var e01 = grid[r + 1][c], e11 = grid[r + 1][c + 1];
+          var avgE = (e00 + e10 + e01 + e11) / 4;
+
+          var h00 = HEATMAP_BASE_HEIGHT + e00 * range * ep;
+          var h10 = HEATMAP_BASE_HEIGHT + e10 * range * ep;
+          var h01 = HEATMAP_BASE_HEIGHT + e01 * range * ep;
+          var h11 = HEATMAP_BASE_HEIGHT + e11 * range * ep;
+
+          var x0 = minE + c * gs, y0 = minN + r * gs;
+          var p00 = localToLonLat(x0, y0);
+          var p10 = localToLonLat(x0 + gs, y0);
+          var p01 = localToLonLat(x0, y0 + gs);
+          var p11 = localToLonLat(x0 + gs, y0 + gs);
+
+          var entity = viewer.entities.add({
+            polygon: {
+              hierarchy: new Cesium.PolygonHierarchy([
+                Cesium.Cartesian3.fromDegrees(p00.lon, p00.lat, h00),
+                Cesium.Cartesian3.fromDegrees(p10.lon, p10.lat, h10),
+                Cesium.Cartesian3.fromDegrees(p11.lon, p11.lat, h11),
+                Cesium.Cartesian3.fromDegrees(p01.lon, p01.lat, h01)
+              ]),
+              perPositionHeight: true,
+              material: exposureToColor(avgE),
+              outline: false
+            }
+          });
+          heatmapEntities.push(entity);
+        }
+      }
+
+      viewer.entities.resumeEvents();
+    }
+
+    function buildHeatmap(polygons, precomputedData) {
+      stopHeatmapAnim();
+      clearHeatmap();
+      cachedPolygons = polygons;
+
+      var data = precomputedData || buildHeatmapData(polygons);
+      cachedGridData = data;
+
+      var ANIM_DURATION = 1500;
+      var startTime = performance.now();
+
+      // 初始帧：基础高度
+      createHeatmapEntities(data, 0);
+
+      function animate() {
+        var elapsed = performance.now() - startTime;
+        var progress = Math.min(elapsed / ANIM_DURATION, 1);
+        createHeatmapEntities(data, progress);
+        if (progress < 1) {
+          heatmapAnimId = requestAnimationFrame(animate);
+        } else {
+          heatmapAnimId = null;
+          console.log('热力图生长完成: ' + heatmapEntities.length + ' 个曲面片');
+        }
+      }
+      heatmapAnimId = requestAnimationFrame(animate);
+    }
+
+    function stopHeatmapAnim() {
+      if (heatmapAnimId) { cancelAnimationFrame(heatmapAnimId); heatmapAnimId = null; }
+    }
+
+    function clearHeatmap() {
+      stopHeatmapAnim();
+      heatmapEntities.forEach(function (e) { viewer.entities.remove(e); });
+      heatmapEntities = [];
+    }
+
+    // ========== 预加载系统 ==========
+    var preloadedData = {};
+    var isPreloading = false;
+    var PRELOAD_STEP = 1;
+    var PRELOAD_TIMES = [];
+    for (var pt = 6; pt <= 18; pt += PRELOAD_STEP) PRELOAD_TIMES.push(pt);
+
+    function preloadAllHeatmaps() {
+      isPreloading = true;
+      preloadedData = {};
+      var btnHm = document.getElementById('btnHeatmap');
+
+      // 优先预加载当前时刻附近的数据
+      var currentHours = Math.round(parseFloat(document.getElementById('timeSlider').value));
+      var sorted = PRELOAD_TIMES.slice().sort(function (a, b) {
+        return Math.abs(a - currentHours) - Math.abs(b - currentHours);
+      });
+
+      var index = 0;
+
+      function preloadNext() {
+        if (index >= sorted.length) {
+          isPreloading = false;
+          btnHm.disabled = false;
+          btnHm.textContent = '隐藏热力图';
+          document.getElementById('analyzeStatus').textContent =
+            '预加载完成！拖动时间轴切换 (' + sorted.length + ' 帧，步长 ' + PRELOAD_STEP + 'h)';
+          return;
+        }
+
+        var hours = sorted[index];
+        var h = Math.floor(hours);
+        var m = Math.round((hours - h) * 60);
+        var date = new Date(2025, 6, 21, h, m, 0);
+        viewer.clock.currentTime = Cesium.JulianDate.fromDate(date);
+
+        var polygons = computeShadowPolygons();
+        if (polygons.length > 0) {
+          var gridData = buildHeatmapData(polygons);
+
+          var edgeRatios = {};
+          graphEdges.forEach(function (edge) {
+            var samples = generateBufferSamples(edge);
+            if (samples.length === 0) { edgeRatios[edge.id] = 0; return; }
+            var shaded = 0;
+            for (var si = 0; si < samples.length; si++) {
+              if (isLocalPointInShadow(samples[si].x, samples[si].y, polygons)) shaded++;
+            }
+            edgeRatios[edge.id] = shaded / samples.length;
+          });
+
+          preloadedData[hours] = {
+            gridData: gridData,
+            edgeRatios: edgeRatios,
+            polygons: polygons
+          };
+        }
+
+        var pct = Math.round(((index + 1) / sorted.length) * 100);
+        document.getElementById('analyzeStatus').textContent =
+          '预加载热力图 ' + pct + '% (' + (index + 1) + '/' + sorted.length + ')';
+
+        index++;
+        setTimeout(preloadNext, 5);
+      }
+
+      preloadNext();
+    }
+
+    function switchToPreloadedTime(hours) {
+      var data = preloadedData[hours];
+      if (!data) return false;
+
+      currentShadowRatios = data.edgeRatios;
+      updateAllEdgeColors(data.edgeRatios);
+      cachedPolygons = data.polygons;
+      cachedGridData = data.gridData;
+
+      // 瞬间切换（无生长动画）
+      stopHeatmapAnim();
+      createHeatmapEntities(data.gridData, 1.0);
+
+      return true;
+    }
+
+    function toggleHeatmap() {
+      if (heatmapVisible) {
+        stopHeatmapAnim();
+        heatmapEntities.forEach(function (e) { e.show = false; });
+        heatmapVisible = false;
+        document.getElementById('timeSlider').step = 0.5;
+        document.getElementById('btnHeatmap').textContent = '显示热力图';
+      } else {
+        if (!cachedPolygons && !currentShadowRatios) {
+          alert('请先执行阴影分析');
+          return;
+        }
+
+        heatmapVisible = true;
+
+        // 锁定滑块到预加载步长
+        var slider = document.getElementById('timeSlider');
+        slider.step = PRELOAD_STEP;
+        var hours = parseFloat(slider.value);
+        var snapped = Math.round(hours / PRELOAD_STEP) * PRELOAD_STEP;
+        snapped = Math.max(6, Math.min(18, snapped));
+        slider.value = snapped;
+
+        var sh = Math.floor(snapped);
+        var sm = Math.round((snapped - sh) * 60);
+        document.getElementById('timeDisplay').textContent =
+          String(sh).padStart(2, '0') + ':' + String(sm).padStart(2, '0');
+
+        var date = new Date(2025, 6, 21, sh, sm, 0);
+        viewer.clock.currentTime = Cesium.JulianDate.fromDate(date);
+
+        // 优先用预加载数据，否则用当前缓存的阴影多边形构建
+        if (preloadedData[snapped]) {
+          switchToPreloadedTime(snapped);
+        } else if (cachedPolygons) {
+          buildHeatmap(cachedPolygons);
+        }
+
+        // 尚未预加载过则启动预加载
+        if (Object.keys(preloadedData).length === 0 && !isPreloading) {
+          preloadAllHeatmaps();
+        }
+
+        document.getElementById('btnHeatmap').textContent = '隐藏热力图';
+      }
+    }
+
+    document.getElementById('btnHeatmap').addEventListener('click', function () {
+      if (!currentShadowRatios) { alert('请先执行阴影分析'); return; }
+      toggleHeatmap();
+    });
+
+    // ========== 加载路网 ==========
+    function addRoadNetwork() {
+      if (typeof graphEdges === 'undefined' || typeof graphNodes === 'undefined') {
+        console.warn('roadGraph.js 数据未加载');
+        return;
+      }
+
+      document.getElementById('nodeCount').textContent = graphNodes.length;
+      document.getElementById('edgeCount').textContent = graphEdges.length;
+
+      // 绘制路网边（存储 Entity 引用）
+      graphEdges.forEach(function (edge) {
+        var positions = edge.coordinates.map(function (coord) {
+          return Cesium.Cartesian3.fromDegrees(coord[0], coord[1], 20);
+        });
+
+        var entity = viewer.entities.add({
+          polyline: {
+            positions: positions,
+            width: 3.5,
+            material: new Cesium.ColorMaterialProperty(Cesium.Color.fromCssColorString('#FFD700').withAlpha(0.9)),
+            clampToGround: false
+          }
+        });
+        edgeEntities[edge.id] = entity;
+      });
+
+      // 绘制路网节点（设置 id 以便点击识别）
+      graphNodes.forEach(function (node) {
+        var entity = viewer.entities.add({
+          id: 'node_' + node.id,
+          position: Cesium.Cartesian3.fromDegrees(node.lon, node.lat, 20),
+          point: {
+            pixelSize: 7,
+            color: Cesium.Color.fromCssColorString('#FF4444'),
+            outlineColor: Cesium.Color.fromCssColorString('#FFFFFF').withAlpha(0.6),
+            outlineWidth: 1,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY
+          }
+        });
+        nodeEntities[node.id] = entity;
+      });
+    }
+
+    // ========== 林荫导航 ==========
+
+    var navState = { start: null, end: null, pathEntities: [], startMarker: null, endMarker: null, active: false };
+    var navClickHandler = null;
+
+    // 计算路网节点到建筑多边形的最短距离，返回最近节点列表
+    function findNearestNodesToBuilding(bld, topN) {
+      var dists = [];
+      graphNodes.forEach(function (nd) {
+        var lp = lonlatToLocal(nd.lon, nd.lat);
+        var minD = Infinity;
+        for (var p = 0; p < bld.parts.length; p++) {
+          var d = Math.abs(distToPoly(lp.x, lp.y, bld.parts[p]));
+          if (d < minD) minD = d;
+        }
+        dists.push({ nodeId: nd.id, dist: minD });
+      });
+      dists.sort(function (a, b) { return a.dist - b.dist; });
+      return dists.slice(0, topN);
+    }
+
+    // 用建筑足迹名称填充起终点下拉框
+    function populateNavBuildingSelects() {
+      if (!buildingFootprints || buildingFootprints.length === 0) return;
+      var startSel = document.getElementById('navStartSel');
+      var endSel = document.getElementById('navEndSel');
+      // 保留第一个 "--选择--" 选项
+      while (startSel.options.length > 1) startSel.remove(1);
+      while (endSel.options.length > 1) endSel.remove(1);
+
+      // 过滤有名字的建筑，按名字排序
+      var named = buildingFootprints.filter(function (b) { return b.name && b.name.length > 0; });
+      named.sort(function (a, b) { return a.name.localeCompare(b.name, 'zh'); });
+
+      named.forEach(function (bld) {
+        // 计算最近3个节点
+        var nearest = findNearestNodesToBuilding(bld, 3);
+        nearest.forEach(function (n) {
+          var opt1 = document.createElement('option');
+          opt1.value = n.nodeId;
+          opt1.textContent = bld.name + ' (最近' + n.dist.toFixed(0) + 'm)';
+          startSel.appendChild(opt1);
+
+          var opt2 = document.createElement('option');
+          opt2.value = n.nodeId;
+          opt2.textContent = bld.name + ' (最近' + n.dist.toFixed(0) + 'm)';
+          endSel.appendChild(opt2);
+        });
+      });
+      console.log('[导航] 已填充建筑选项: ' + named.length + ' 栋建筑');
+    }
+
+    // ========== AI 智能导航 ==========
+
+    // 建筑名→建筑对象映射（在足迹加载后可用）
+    var buildingNameMap = {};
+
+    function buildBuildingNameMap() {
+      buildingNameMap = {};
+      if (!buildingFootprints) return;
+      buildingFootprints.forEach(function (b) {
+        if (b.name && b.name.length > 0) {
+          buildingNameMap[b.name] = b;
+        }
+      });
+    }
+
+    // 建筑功能描述表（用于 AI system prompt）
+    var BUILDING_DESCRIPTIONS = {
+      '博士后公寓': '住宿',
+      '材料与化学学院': '教学楼/实验室',
+      '大气实验室': '实验室',
+      '大学生活动中心': '学生活动/休闲',
+      '地理与信息工程学院': '教学楼',
+      '地址过程与矿产资源实验室': '实验室',
+      '公教二': '教学楼/自习',
+      '公教一': '教学楼/自习',
+      '环境学院': '教学楼',
+      '计算机学院': '教学楼',
+      '教工食堂': '食堂/可买水吃饭',
+      '经济管理学院': '教学楼',
+      '冷冻机房': '后勤设施',
+      '能源中心': '后勤设施',
+      '生物地质与环境地质国家重点实验室': '实验室',
+      '体育场': '户外运动场',
+      '体育馆': '室内运动/体育馆',
+      '图书馆': '学习/自习/阅读',
+      '校医院': '医疗/看病/买药',
+      '学二食堂': '食堂/可买水吃饭',
+      '学二组团': '学生宿舍',
+      '学三组团': '学生宿舍',
+      '学四组团': '学生宿舍',
+      '学一组团': '学生宿舍',
+      '正心楼': '教学楼/行政办公'
+    };
+
+    var AI_SYSTEM_PROMPT = '你是未来城校园智能导航助手。用户会用自然语言描述需求，你需要分析并返回起终点、候选目的地和路径权重。\n\n' +
+      '校园建筑列表（名称: 功能）:\n' +
+      Object.keys(BUILDING_DESCRIPTIONS).map(function (n) { return '- ' + n + ': ' + BUILDING_DESCRIPTIONS[n]; }).join('\n') + '\n\n' +
+      '任务:\n' +
+      '1. 起点识别（非常重要，必须尽力推断）:\n' +
+      '   - 直接提及: "从体育场出来"→start="体育场"\n' +
+      '   - 活动推断: "刚上完课"→在教学楼，start_candidates列出教学楼类建筑（公教一、公教二、各学院楼等）\n' +
+      '   - 活动推断: "刚打完球/跑完步"→在运动场所，start_candidates=["体育场","体育馆"]\n' +
+      '   - 活动推断: "刚吃完饭"→在食堂，start_candidates=["学二食堂","教工食堂"]\n' +
+      '   - 位置推断: "在宿舍"→start_candidates=["学一组团","学二组团","学三组团","学四组团"]\n' +
+      '   - 如果能确定唯一起点，放在start字段；如果有多种可能，start设null，全部放在start_candidates\n' +
+      '2. 终点推荐: 根据用户需求，选出1~4个最合适的目的地建筑，按推荐程度排序。每个目的地给出一段推荐理由。\n' +
+      '3. 权重分配:\n' +
+      '   - w1 最短路径权重: 用户赶时间/很累/想尽快到达时增大(0.3~0.7)\n' +
+      '   - w2 最少暴晒权重: 天气热/怕晒/刚运动完时增大(0.2~0.5)\n' +
+      '   - w3 最凉爽权重: 运动后出汗/怕热时增大(0.2~0.5)\n' +
+      '   权重归一化: w1+w2+w3=1.0\n\n' +
+      '严格返回JSON，不要任何其他文字:\n' +
+      '{"start":"确定的起点建筑名或null","start_candidates":["可能起点1","可能起点2"],"destinations":[{"name":"建筑名","reason":"推荐理由（1~2句话）"}],"weights":[w1,w2,w3],"summary":"整体推荐总结（2~3句话，包含权重分配的逻辑说明）"}';
+
+    var aiTargetMarkers = []; // AI 目标点标记
+
+    function clearAiTargetMarkers() {
+      aiTargetMarkers.forEach(function (e) { viewer.entities.remove(e); });
+      aiTargetMarkers = [];
+    }
+
+    function addAiTargetMarker(buildingName, label, color, index) {
+      var bld = buildingNameMap[buildingName];
+      if (!bld) return null;
+      // 计算建筑中心
+      var cx = 0, cy = 0, count = 0;
+      bld.parts.forEach(function (part) {
+        part.forEach(function (pt) { cx += pt.x; cy += pt.y; count++; });
+      });
+      if (count === 0) return null;
+      cx /= count; cy /= count;
+      // ENU local → lonlat
+      var ll = localToLonLat(cx, cy);
+      var entity = viewer.entities.add({
+        position: Cesium.Cartesian3.fromDegrees(ll.lon, ll.lat, 100),
+        point: {
+          pixelSize: 14,
+          color: Cesium.Color.fromCssColorString(color),
+          outlineColor: Cesium.Color.WHITE,
+          outlineWidth: 2,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY
+        },
+        label: {
+          text: label,
+          font: '12px Microsoft YaHei',
+          fillColor: Cesium.Color.fromCssColorString(color),
+          style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+          outlineWidth: 2,
+          outlineColor: Cesium.Color.BLACK.withAlpha(0.7),
+          verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+          pixelOffset: new Cesium.Cartesian2(0, -18),
+          disableDepthTestDistance: Number.POSITIVE_INFINITY
+        }
+      });
+      aiTargetMarkers.push(entity);
+      return entity;
+    }
+
+    var aiPendingData = null; // 暂存 AI 结果，等用户选终点后用
+
+    var aiChatHistory = [];
+
+    async function handleAiChat() {
+      var input = document.getElementById('aiChatInput');
+      var text = input.value.trim();
+      if (!text) return;
+
+      var resultDiv = document.getElementById('aiChatResult');
+      resultDiv.style.display = 'block';
+      resultDiv.innerHTML = '<div style="font-size:11px;color:#1a73e8;padding:2px 0;">AI 正在思考...</div>';
+
+      var btnAi = document.getElementById('btnAiChat');
+      btnAi.disabled = true;
+      btnAi.textContent = '分析中...';
+
+      try {
+        aiChatHistory.push({ role: 'user', content: text });
+
+        var messages = [{ role: 'system', content: AI_SYSTEM_PROMPT }].concat(aiChatHistory.slice(-6));
+
+        // 调用智谱 GLM API（OpenAI 兼容格式）
+        var response = await fetch('https://open.bigmodel.cn/api/paas/v4/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ' + ZHIPU_API_KEY
+          },
+          body: JSON.stringify({
+            model: 'glm-4-flash',
+            messages: messages,
+            temperature: 0.3,
+            max_tokens: 500
+          })
+        });
+
+        if (!response.ok) {
+          var errBody = await response.text();
+          throw new Error('API 错误 ' + response.status + ': ' + errBody.substring(0, 200));
+        }
+
+        var data = await response.json();
+        var content = data.choices[0].message.content.trim();
+        aiChatHistory.push({ role: 'assistant', content: content });
+
+        console.log('[AI] 原始返回: ' + content);
+
+        // 解析 JSON（兼容 markdown 代码块包裹）
+        var jsonMatch = content.match(/\{[\s\S]*\}/);
+        if (!jsonMatch) throw new Error('AI 未返回 JSON');
+        var aiResult = JSON.parse(jsonMatch[0]);
+
+        if (!aiResult.destinations || aiResult.destinations.length === 0) {
+          throw new Error('AI 未返回目的地');
+        }
+
+        // 归一化权重
+        var ws = aiResult.weights || [0.34, 0.33, 0.33];
+        var wsum = ws[0] + ws[1] + ws[2];
+        if (wsum > 0) { ws[0] /= wsum; ws[1] /= wsum; ws[2] /= wsum; }
+        else { ws = [0.34, 0.33, 0.33]; }
+
+        // === 处理起点 ===
+        var startResolved = !!navState.start; // 已有起点视为已解决
+
+        if (!startResolved) {
+          // 尝试模糊匹配 AI 返回的 start
+          if (aiResult.start) {
+            var startBldName = resolveBuildingName(aiResult.start);
+            if (startBldName) {
+              var startNodes = findNearestNodesToBuilding(buildingNameMap[startBldName], 1);
+              if (startNodes.length > 0) { setNavStart(startNodes[0].nodeId); startResolved = true; }
+            }
+          }
+          // start_candidates 处理
+          if (!startResolved && aiResult.start_candidates && aiResult.start_candidates.length > 0) {
+            var validStarts = aiResult.start_candidates.filter(function (n) { return resolveBuildingName(n); });
+            if (validStarts.length === 1) {
+              var sn = findNearestNodesToBuilding(buildingNameMap[resolveBuildingName(validStarts[0])], 1);
+              if (sn.length > 0) { setNavStart(sn[0].nodeId); startResolved = true; }
+            }
+            // 多个候选 → 在结果面板显示选择（由下方 UI 构建处理）
+          }
+        }
+
+        // 辅助：模糊匹配建筑名
+        function resolveBuildingName(input) {
+          if (!input) return null;
+          if (buildingNameMap[input]) return input;
+          var found = null;
+          Object.keys(buildingNameMap).forEach(function (name) {
+            if (!found && (name.indexOf(input) >= 0 || input.indexOf(name) >= 0)) found = name;
+          });
+          return found;
+        }
+
+        // === 处理终点 ===
+        // 过滤有效目的地
+        var dests = aiResult.destinations.filter(function (d) { return buildingNameMap[d.name]; });
+        if (dests.length === 0) throw new Error('AI 推荐的目的地不在校园建筑中');
+
+        // 模糊匹配补救
+        aiResult.destinations.forEach(function (d) {
+          if (buildingNameMap[d.name]) return;
+          Object.keys(buildingNameMap).forEach(function (bname) {
+            if (!buildingNameMap[d.name] && (bname.indexOf(d.name) >= 0 || d.name.indexOf(bname) >= 0)) {
+              d.name = bname;
+            }
+          });
+        });
+        dests = aiResult.destinations.filter(function (d) { return buildingNameMap[d.name]; });
+        if (dests.length === 0) throw new Error('AI 推荐的目的地不在校园建筑中');
+
+        // 清除旧标记
+        clearAiTargetMarkers();
+
+        // 暂存 AI 结果
+        aiPendingData = { ws: ws, aiResult: aiResult, startResolved: startResolved };
+
+        // === 构建结果面板 ===
+        resultDiv.innerHTML = '';
+        var summaryHtml = '';
+
+        // 起点歧义处理
+        if (!startResolved && aiResult.start_candidates && aiResult.start_candidates.length >= 1) {
+          var resolvedCandidates = aiResult.start_candidates.map(function (n) { return resolveBuildingName(n); }).filter(function (n) { return n; });
+          var uniqueCandidates = [];
+          var seenSet = {};
+          resolvedCandidates.forEach(function (n) { if (!seenSet[n]) { seenSet[n] = true; uniqueCandidates.push(n); } });
+
+          if (uniqueCandidates.length === 1) {
+            var autoSn = findNearestNodesToBuilding(buildingNameMap[uniqueCandidates[0]], 1);
+            if (autoSn.length > 0) { setNavStart(autoSn[0].nodeId); startResolved = true; aiPendingData.startResolved = true; }
+          } else if (uniqueCandidates.length > 1) {
+            var startDiv = document.createElement('div');
+            startDiv.style.cssText = 'margin-bottom:6px;padding:5px;border-radius:4px;border:1px solid rgba(76,175,80,0.3);background:rgba(76,175,80,0.06);';
+            startDiv.innerHTML = '<div style="font-size:11px;color:#4CAF50;margin-bottom:4px;"><b>你当前可能在</b>（请选择起点）</div>';
+            uniqueCandidates.forEach(function (sName) {
+              var sbtn = document.createElement('button');
+              sbtn.style.cssText = 'display:inline-block;margin:2px 4px 2px 0;padding:3px 8px;border-radius:3px;border:1px solid rgba(76,175,80,0.4);background:rgba(76,175,80,0.1);color:#4CAF50;cursor:pointer;font-size:11px;font-family:Microsoft YaHei;';
+              sbtn.textContent = sName;
+              sbtn.addEventListener('click', function () {
+                var sn = findNearestNodesToBuilding(buildingNameMap[sName], 1);
+                if (sn.length > 0) { setNavStart(sn[0].nodeId); startDiv.style.display = 'none'; aiPendingData.startResolved = true; checkAiReady(); }
+              });
+              startDiv.appendChild(sbtn);
+            });
+            resultDiv.appendChild(startDiv);
+          }
+        }
+        if (!startResolved && !navState.start) {
+          summaryHtml += '<div style="font-size:11px;color:#e67e00;margin-bottom:4px;">请先设置起点（点击地图或建筑名），AI 已为你推荐目的地</div>';
+        }
+
+        // AI 总结
+        if (aiResult.summary) {
+          summaryHtml += '<div style="font-size:11px;color:#2c3e50;line-height:1.6;margin-bottom:6px;padding:5px;border-radius:4px;border:1px solid rgba(255,215,0,0.2);background:rgba(255,215,0,0.04);">' +
+            '<b style="color:#e67e00;">AI 分析</b><br>' + aiResult.summary + '</div>';
+        }
+
+        // 权重条
+        var colors = ['#00BFFF', '#4CAF50', '#9C27B0'];
+        var labels = ['距离', '暴晒', '凉爽'];
+        summaryHtml += '<div style="display:flex;height:6px;border-radius:3px;overflow:hidden;margin:3px 0;">';
+        for (var wi = 0; wi < 3; wi++) summaryHtml += '<div style="background:' + colors[wi] + ';width:' + (ws[wi] * 100) + '%;"></div>';
+        summaryHtml += '</div><div style="font-size:10px;color:#607d8b;display:flex;justify-content:space-between;">';
+        for (var li = 0; li < 3; li++) summaryHtml += '<span style="color:' + colors[li] + ';">' + labels[li] + ' ' + (ws[li] * 100).toFixed(0) + '%</span>';
+        summaryHtml += '</div>';
+
+        // 目的地列表
+        var destColors = ['#00BFFF', '#4CAF50', '#9C27B0', '#FF9800'];
+        var destsDiv = document.createElement('div');
+        destsDiv.innerHTML = '<div style="font-size:11px;color:#1a73e8;margin:6px 0 4px;"><b>推荐目的地</b></div>';
+
+        dests.forEach(function (dest, idx) {
+          // 在地图上标注目标点
+          var markerLabel = String.fromCharCode(65 + idx); // A, B, C, D
+          addAiTargetMarker(dest.name, markerLabel + '. ' + dest.name, destColors[idx % destColors.length]);
+
+          var destSlot = document.createElement('div');
+          destSlot.style.cssText = 'margin:3px 0;padding:5px;border-radius:4px;border:1px solid ' +
+            (idx === 0 ? 'rgba(255,193,0,0.4)' : 'rgba(0,0,0,0.08)') +
+            ';background:' + (idx === 0 ? 'rgba(255,193,0,0.1)' : 'rgba(0,0,0,0.02)') + ';';
+
+          var btn = document.createElement('button');
+          btn.style.cssText = 'width:100%;text-align:left;background:none;border:none;cursor:pointer;padding:0;font-family:Microsoft YaHei;';
+          btn.innerHTML =
+            '<div style="font-size:12px;color:' + destColors[idx % destColors.length] + ';"><b>' + markerLabel + '.</b> ' + dest.name + (idx === 0 ? ' <span style="font-size:10px;color:#e67e00;">★ 推荐</span>' : '') + '</div>' +
+            '<div style="font-size:10px;color:#607d8b;margin-top:2px;line-height:1.4;">' + dest.reason + '</div>';
+
+          btn.addEventListener('click', function () {
+            var endNodes = findNearestNodesToBuilding(buildingNameMap[dest.name], 1);
+            if (endNodes.length > 0) setNavEnd(endNodes[0].nodeId);
+            checkAiReady();
+          });
+
+          destSlot.appendChild(btn);
+          destsDiv.appendChild(destSlot);
+        });
+
+        resultDiv.innerHTML = summaryHtml;
+        resultDiv.appendChild(destsDiv);
+
+        // 如果只有一个目的地且起点已确定，自动计算路径
+        if (dests.length === 1 && (startResolved || navState.start)) {
+          var autoEndNodes = findNearestNodesToBuilding(buildingNameMap[dests[0].name], 1);
+          if (autoEndNodes.length > 0) setNavEnd(autoEndNodes[0].nodeId);
+          computeAiPath(ws, dests[0], aiResult);
+        }
+
+        resultDiv.style.display = 'block';
+
+      } catch (e) {
+        console.error('[AI] 错误:', e);
+        resultDiv.innerHTML = '<div style="font-size:11px;color:#ff6b6b;">AI 分析失败: ' + e.message + '</div>';
+      }
+
+      btnAi.disabled = false;
+      btnAi.textContent = 'AI 智能推荐路径';
+    }
+
+    // 检查起终点都就绪后计算路径
+    function checkAiReady() {
+      if (!aiPendingData) return;
+      if (!navState.start || !navState.end) return;
+      // 找到选中目的地的推荐理由
+      var endNode = nodeMap[navState.end];
+      var selectedDest = null;
+      if (aiPendingData.aiResult.destinations) {
+        aiPendingData.aiResult.destinations.forEach(function (d) {
+          if (buildingNameMap[d.name]) {
+            var nodes = findNearestNodesToBuilding(buildingNameMap[d.name], 1);
+            if (nodes.length > 0 && nodes[0].nodeId === navState.end) selectedDest = d;
+          }
+        });
+      }
+      computeAiPath(aiPendingData.ws, selectedDest || { name: '用户选择', reason: '' }, aiPendingData.aiResult);
+    }
+
+    // 用 AI 权重计算并绘制路径
+    function computeAiPath(ws, dest, aiResult) {
+      if (!navState.start || !navState.end) return;
+
+      // 清除旧路径
+      navCandidatePaths.forEach(function (c) {
+        c.entities.forEach(function (e) { viewer.entities.remove(e); });
+      });
+      navCandidatePaths = [];
+
+      setEdgeCostsWeighted(ws[0], ws[1], ws[2]);
+      var pathResult = dijkstra(navState.start, navState.end);
+      graphEdges.forEach(function (edge) { delete edge.dynamicCost; });
+
+      if (!pathResult) {
+        document.getElementById('aiChatResult').innerHTML += '<div style="font-size:11px;color:#ff6b6b;">未找到可达路径</div>';
+        return;
+      }
+
+      var s = pathStats(pathResult.edges);
+
+      // 绘制路径
+      var ents = drawPath(pathResult.edges, '#FFD700', 8);
+      navCandidatePaths.push({ entities: ents, edges: pathResult.edges, stats: s, modeColor: '#FFD700', isBest: true });
+      navSelectedIdx = 0;
+
+      // 路径统计面板
+      var slotsDiv = document.getElementById('pathSlots');
+      slotsDiv.innerHTML = '';
+
+      var shadeStr = currentShadowRatios ? (s.avgShade * 100).toFixed(0) : '--';
+      var windStr = s.avgWind > 0 ? s.avgWind.toFixed(1) : '--';
+
+      var pathInfo = document.createElement('div');
+      pathInfo.style.cssText = 'padding:6px;border-radius:4px;border:1px solid rgba(255,215,0,0.3);background:rgba(255,215,0,0.06);margin-top:6px;';
+      pathInfo.innerHTML =
+        '<div style="font-size:11px;color:#e67e00;"><b>AI 推荐路径</b></div>' +
+        '<div style="font-size:11px;color:#2c3e50;margin-top:3px;">目的地: <b style="color:#1a73e8;">' + dest.name + '</b> → ' + s.length.toFixed(0) + 'm</div>' +
+        (dest.reason ? '<div style="font-size:10px;color:#607d8b;margin-top:2px;line-height:1.4;">' + dest.reason + '</div>' : '') +
+        '<div style="font-size:10px;color:#607d8b;margin-top:3px;">遮荫 ' + shadeStr + '% · 风速 ' + windStr + 'm/s</div>';
+      slotsDiv.appendChild(pathInfo);
+      document.getElementById('pathResult').style.display = 'block';
+      document.getElementById('aiChatResult').style.display = 'none';
+
+      console.log('[AI] 路径: →' + dest.name + ', ' + s.length.toFixed(0) + 'm, ws=[' + ws.map(function(w){return w.toFixed(2)}).join(',') + ']');
+    }
+
+    // AI 聊天按钮事件
+    document.getElementById('btnAiChat').addEventListener('click', function () {
+      // 自动激活导航
+      if (!navState.active) {
+        navState.active = true;
+        setupNavClickHandler();
+        populateNavBuildingSelects();
+        var panel = document.getElementById('navPanel');
+        if (panel.style.display === 'none') {
+          panel.style.display = 'block';
+          document.getElementById('btnStartNav').textContent = '关闭导航';
+        }
+      }
+      // 确保建筑足迹已加载
+      if (!footprintsLoaded) {
+        this.disabled = true;
+        this.textContent = '加载建筑数据...';
+        loadBuildingFootprints(function () {
+          buildBuildingNameMap();
+          document.getElementById('btnAiChat').disabled = false;
+          document.getElementById('btnAiChat').textContent = 'AI 智能推荐路径';
+          handleAiChat();
+        });
+        return;
+      }
+      handleAiChat();
+    });
+
+    // 回车发送
+    document.getElementById('aiChatInput').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        document.getElementById('btnAiChat').click();
+      }
+    });
+
+    // 设置导航点击处理器
+    function setupNavClickHandler() {
+      if (navClickHandler) return;
+      navClickHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+
+      navClickHandler.setInputAction(function (click) {
+        if (!navState.active) return;
+
+        // 射线与地球求交，获取点击位置
+        var cartesian = viewer.camera.pickEllipsoid(click.position, viewer.scene.globe.ellipsoid);
+        if (!cartesian) return;
+        var carto = Cesium.Cartographic.fromCartesian(cartesian);
+        var clickLon = Cesium.Math.toDegrees(carto.longitude);
+        var clickLat = Cesium.Math.toDegrees(carto.latitude);
+
+        // 找最近的路网节点
+        var minD = Infinity, nearestNode = null;
+        graphNodes.forEach(function (nd) {
+          var d = haversineDistance([clickLon, clickLat], [nd.lon, nd.lat]);
+          if (d < minD) { minD = d; nearestNode = nd.id; }
+        });
+
+        if (!nearestNode || minD > 50) return; // 超过50m不匹配
+
+        if (!navState.start) {
+          setNavStart(nearestNode);
+        } else if (!navState.end && nearestNode !== navState.start) {
+          setNavEnd(nearestNode);
+        }
+      }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+    }
+
+    function setNavStart(nodeId) {
+      navState.start = nodeId;
+      var sn = nodeMap[nodeId];
+
+      // 更新UI
+      document.getElementById('navStartClick').textContent = nodeId;
+      document.getElementById('navStartClick').style.color = '#4CAF50';
+      // 同步下拉框（如果选项中包含该节点）
+      var startSel = document.getElementById('navStartSel');
+      for (var i = 0; i < startSel.options.length; i++) {
+        if (startSel.options[i].value === nodeId) { startSel.selectedIndex = i; break; }
+      }
+
+      // 标记起点
+      if (navState.startMarker) viewer.entities.remove(navState.startMarker);
+      navState.startMarker = viewer.entities.add({
+        position: Cesium.Cartesian3.fromDegrees(sn.lon, sn.lat, 90),
+        point: {
+          pixelSize: 14, color: Cesium.Color.fromCssColorString('#4CAF50'),
+          outlineColor: Cesium.Color.WHITE, outlineWidth: 2,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY
+        },
+        label: {
+          text: '起', font: '12px Microsoft YaHei', fillColor: Cesium.Color.WHITE,
+          style: Cesium.LabelStyle.FILL_AND_OUTLINE, outlineWidth: 2,
+          verticalOrigin: Cesium.VerticalOrigin.BOTTOM, pixelOffset: new Cesium.Cartesian2(0, -18),
+          disableDepthTestDistance: Number.POSITIVE_INFINITY
+        }
+      });
+    }
+
+    function setNavEnd(nodeId) {
+      navState.end = nodeId;
+      var en = nodeMap[nodeId];
+
+      document.getElementById('navEndClick').textContent = nodeId;
+      document.getElementById('navEndClick').style.color = '#F44336';
+      var endSel = document.getElementById('navEndSel');
+      for (var i = 0; i < endSel.options.length; i++) {
+        if (endSel.options[i].value === nodeId) { endSel.selectedIndex = i; break; }
+      }
+
+      if (navState.endMarker) viewer.entities.remove(navState.endMarker);
+      navState.endMarker = viewer.entities.add({
+        position: Cesium.Cartesian3.fromDegrees(en.lon, en.lat, 90),
+        point: {
+          pixelSize: 14, color: Cesium.Color.fromCssColorString('#F44336'),
+          outlineColor: Cesium.Color.WHITE, outlineWidth: 2,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY
+        },
+        label: {
+          text: '终', font: '12px Microsoft YaHei', fillColor: Cesium.Color.WHITE,
+          style: Cesium.LabelStyle.FILL_AND_OUTLINE, outlineWidth: 2,
+          verticalOrigin: Cesium.VerticalOrigin.BOTTOM, pixelOffset: new Cesium.Cartesian2(0, -18),
+          disableDepthTestDistance: Number.POSITIVE_INFINITY
+        }
+      });
+    }
+
+    // 计算路径统计信息
+    function pathStats(edges) {
+      var realLength = 0, totalShade = 0, shadeCount = 0, totalWind = 0, windCount = 0;
+      var totalFlood = 0, floodCount = 0, maxFlood = 0;
+      edges.forEach(function (eid) {
+        realLength += edgeMap[eid].length;
+        if (currentShadowRatios && currentShadowRatios[eid] !== undefined) {
+          totalShade += currentShadowRatios[eid]; shadeCount++;
+        }
+        if (edgeMap[eid]._windSpeed !== undefined) {
+          totalWind += edgeMap[eid]._windSpeed; windCount++;
+        }
+        if (edgeMap[eid]._floodDepth !== undefined && edgeMap[eid]._floodDepth > 0) {
+          totalFlood += edgeMap[eid]._floodDepth; floodCount++;
+          if (edgeMap[eid]._floodDepth > maxFlood) maxFlood = edgeMap[eid]._floodDepth;
+        }
+      });
+      return {
+        length: realLength,
+        avgShade: shadeCount > 0 ? totalShade / shadeCount : 0,
+        avgWind: windCount > 0 ? totalWind / windCount : 0,
+        avgFlood: floodCount > 0 ? totalFlood / floodCount : 0,
+        maxFlood: maxFlood
+      };
+    }
+
+    // 设置边的动态代价（按模式）
+    function setEdgeCosts(mode) {
+      graphEdges.forEach(function (edge) {
+        if (mode === 'shortest') {
+          edge.dynamicCost = edge.length;
+        } else if (mode === 'shadiest') {
+          if (currentShadowRatios && currentShadowRatios[edge.id] !== undefined) {
+            edge.dynamicCost = edge.length * (1 + 3.0 * (1 - currentShadowRatios[edge.id]));
+          } else {
+            edge.dynamicCost = edge.length;
+          }
+        } else if (mode === 'coolest') {
+          if (edge._windSpeed !== undefined) {
+            var wf = 1 + 2.0 / Math.max(edge._windSpeed, 0.1);
+            if (currentShadowRatios && currentShadowRatios[edge.id] !== undefined) {
+              wf += 1.5 * (1 - currentShadowRatios[edge.id]);
+            }
+            edge.dynamicCost = edge.length * wf;
+          } else {
+            edge.dynamicCost = edge.length;
+          }
+        }
+      });
+    }
+
+    // 用边删除法找第 K 短路径：依次禁用第 1 短路径中的每条边，找到代价最低的替代路径
+    function findTop2Paths(startId, endId) {
+      // 第 1 短路径
+      var path1 = dijkstra(startId, endId);
+      if (!path1) return [];
+
+      var results = [{ path: path1, stats: pathStats(path1.edges) }];
+
+      // 寻找第 2 短路径：依次禁用 path1 中的每条边
+      var candidates = [];
+      for (var ei = 0; ei < path1.edges.length; ei++) {
+        var blockedEid = path1.edges[ei];
+        var origCost = edgeMap[blockedEid].dynamicCost;
+        edgeMap[blockedEid].dynamicCost = 1e12; // 禁用该边
+
+        var alt = dijkstra(startId, endId);
+        edgeMap[blockedEid].dynamicCost = origCost; // 恢复
+
+        if (!alt) continue;
+        // 检查是否与 path1 不同（至少有一条不同的边）
+        var same = alt.edges.length === path1.edges.length &&
+          alt.edges.every(function (e, idx) { return e === path1.edges[idx]; });
+        if (same) continue;
+
+        candidates.push({ path: alt, stats: pathStats(alt.edges) });
+      }
+
+      // 去重：按边集合去重
+      var seen = {};
+      seen[path1.edges.join(',')] = true;
+      var uniqueCandidates = [];
+      for (var ci = 0; ci < candidates.length; ci++) {
+        var key = candidates[ci].path.edges.join(',');
+        if (!seen[key]) {
+          seen[key] = true;
+          uniqueCandidates.push(candidates[ci]);
+        }
+      }
+
+      // 按代价排序取最优
+      uniqueCandidates.sort(function (a, b) { return a.path.totalCost - b.path.totalCost; });
+      if (uniqueCandidates.length > 0) results.push(uniqueCandidates[0]);
+
+      return results;
+    }
+
+    // 绘制路径到地图上，返回 entity 数组
+    function drawPath(edges, color, width) {
+      var entities = [];
+      edges.forEach(function (eid) {
+        var edge = edgeMap[eid];
+        var positions = edge.coordinates.map(function (coord) {
+          return Cesium.Cartesian3.fromDegrees(coord[0], coord[1], 42);
+        });
+        var entity = viewer.entities.add({
+          polyline: {
+            positions: positions,
+            width: width || 7,
+            material: new Cesium.PolylineGlowMaterialProperty({
+              glowPower: 0.25,
+              color: Cesium.Color.fromCssColorString(color).withAlpha(0.95)
+            }),
+            clampToGround: false
+          }
+        });
+        entities.push(entity);
+      });
+      return entities;
+    }
+
+    // 存储当前所有候选路径的实体和数据
+    var navCandidatePaths = []; // [{entities, edges, stats, modeColor}]
+    var navSelectedIdx = 0;
+
+    function calcRoute() {
+      var startId = navState.start;
+      var endId = navState.end;
+      if (!startId || !endId) { alert('请设置起点和终点'); return; }
+
+      var mode = 'shortest';
+      var radios = document.getElementsByName('routeMode');
+      for (var i = 0; i < radios.length; i++) { if (radios[i].checked) { mode = radios[i].value; break; } }
+
+      // 清除旧路径
+      navCandidatePaths.forEach(function (c) {
+        c.entities.forEach(function (e) { viewer.entities.remove(e); });
+      });
+      navCandidatePaths = [];
+
+      if (mode === 'nsga') {
+        calcRouteNSGA(startId, endId);
+        return;
+      }
+
+      var pathColors = { shortest: '#00BFFF', shadiest: '#4CAF50', coolest: '#9C27B0' };
+      var dimColor = '#888888';
+
+      // 设置代价并寻找前 2 条路径
+      setEdgeCosts(mode);
+      var topPaths = findTop2Paths(startId, endId);
+      graphEdges.forEach(function (edge) { delete edge.dynamicCost; });
+
+      if (topPaths.length === 0) { alert('未找到可达路径'); return; }
+
+      // 绘制路径：先画次优（灰色细线），再画最优（彩色粗线）
+      for (var pi = topPaths.length - 1; pi >= 0; pi--) {
+        var isBest = pi === 0;
+        var color = isBest ? pathColors[mode] : dimColor;
+        var width = isBest ? 7 : 3;
+        var ents = drawPath(topPaths[pi].path.edges, color, width);
+        navCandidatePaths.push({
+          entities: ents,
+          edges: topPaths[pi].path.edges,
+          stats: topPaths[pi].stats,
+          modeColor: pathColors[mode],
+          isBest: isBest
+        });
+      }
+
+      navSelectedIdx = 0;
+
+      // 构建路径选择 UI
+      var slotsDiv = document.getElementById('pathSlots');
+      slotsDiv.innerHTML = '';
+
+      topPaths.forEach(function (p, idx) {
+        var isBest = idx === 0;
+        var s = p.stats;
+        var tag = isBest ? '推荐' : '备选';
+
+        var slot = document.createElement('div');
+        slot.style.cssText = 'margin:4px 0;padding:5px 6px;border-radius:4px;border:1px solid ' +
+          (isBest ? 'rgba(26,115,232,0.4)' : 'rgba(0,0,0,0.08)') +
+          ';background:' + (isBest ? 'rgba(26,115,232,0.08)' : 'rgba(0,0,0,0.02)') + ';';
+
+        var label = document.createElement('label');
+        label.style.cssText = 'display:flex;align-items:center;gap:4px;cursor:pointer;font-size:11px;color:#2c3e50;';
+
+        var radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = 'pathChoice';
+        radio.value = idx;
+        radio.checked = isBest;
+        radio.style.accentColor = pathColors[mode];
+        radio.addEventListener('change', function () { switchPathDisplay(parseInt(this.value)); });
+
+        var text = document.createElement('span');
+        var shadeStr = (s.avgShade * 100).toFixed(0);
+        var windStr = s.avgWind.toFixed(1);
+        text.innerHTML = '<b style="color:' + (isBest ? pathColors[mode] : '#607d8b') + ';">' + tag + '</b> ' +
+          s.length.toFixed(0) + 'm &nbsp; 遮荫' + shadeStr + '% &nbsp; 风速' + windStr + 'm/s';
+
+        label.appendChild(radio);
+        label.appendChild(text);
+        slot.appendChild(label);
+        slotsDiv.appendChild(slot);
+      });
+
+      document.getElementById('pathResult').style.display = 'block';
+
+      console.log('[导航] ' + mode + ': 找到 ' + topPaths.length + ' 条路径');
+      topPaths.forEach(function (p, idx) {
+        console.log('  路径' + (idx + 1) + ': ' + p.stats.length.toFixed(1) + 'm, 遮荫=' +
+          (p.stats.avgShade * 100).toFixed(0) + '%, 风速=' + p.stats.avgWind.toFixed(2) + 'm/s');
+      });
+    }
+
+    // ========== NSGA-II 多目标路径规划 ==========
+
+    function calcRouteNSGA(startId, endId) {
+      var t0 = performance.now();
+      document.getElementById('pathSlots').innerHTML =
+        '<div style="font-size:11px;color:#1a73e8;padding:4px 0;">NSGA-II 正在生成候选路径...</div>';
+      document.getElementById('pathResult').style.display = 'block';
+
+      var paretoPaths = runMultiObjective(startId, endId);
+      var elapsed = ((performance.now() - t0) / 1000).toFixed(2);
+
+      if (paretoPaths.length === 0) {
+        document.getElementById('pathSlots').innerHTML =
+          '<div style="font-size:11px;color:#ff6b6b;">未找到可达路径</div>';
+        return;
+      }
+
+      // 限制最多显示 8 条 Pareto 解
+      var showPaths = paretoPaths.slice(0, 8);
+
+      // 绘制所有 Pareto 前沿路径
+      for (var pi = showPaths.length - 1; pi >= 0; pi--) {
+        var color = PARETO_COLORS[pi % PARETO_COLORS.length];
+        var width = 6;
+        var ents = drawPath(showPaths[pi].path.edges, color, width);
+        navCandidatePaths.push({
+          entities: ents,
+          edges: showPaths[pi].path.edges,
+          stats: showPaths[pi].stats,
+          objectives: showPaths[pi].objectives,
+          modeColor: color,
+          isBest: false
+        });
+      }
+
+      navSelectedIdx = 0;
+
+      // 构建结果面板
+      var slotsDiv = document.getElementById('pathSlots');
+      slotsDiv.innerHTML = '';
+
+      // 标题
+      var header = document.createElement('div');
+      header.style.cssText = 'font-size:11px;color:#e67e00;margin-bottom:6px;border-bottom:1px solid rgba(255,215,0,0.3);padding-bottom:4px;';
+      header.innerHTML = '<b>Pareto 前沿</b> (' + paretoPaths.length + ' 个非支配解, ' + elapsed + 's)';
+      slotsDiv.appendChild(header);
+
+      // 目标说明
+      var legend = document.createElement('div');
+      legend.style.cssText = 'font-size:10px;color:#607d8b;margin-bottom:6px;line-height:1.5;';
+      legend.innerHTML = '三目标: <span style="color:#00BFFF">距离↓</span> · <span style="color:#4CAF50">暴晒↓</span> · <span style="color:#9C27B0">闷热↓</span><br>点击选择路径，数值越小越优';
+      slotsDiv.appendChild(legend);
+
+      showPaths.forEach(function (p, idx) {
+        var color = PARETO_COLORS[idx % PARETO_COLORS.length];
+        var s = p.stats;
+        var obj = p.objectives;
+
+        // 各目标归一化到 0~100 分（越大越好）
+        var maxLen = 0, maxExp = 0, maxHeat = 0;
+        showPaths.forEach(function (sp) {
+          if (sp.objectives[0] > maxLen) maxLen = sp.objectives[0];
+          if (sp.objectives[1] > maxExp) maxExp = sp.objectives[1];
+          if (sp.objectives[2] > maxHeat) maxHeat = sp.objectives[2];
+        });
+        maxLen = Math.max(maxLen, 1); maxExp = Math.max(maxExp, 0.01); maxHeat = Math.max(maxHeat, 0.01);
+
+        var distScore = ((1 - obj[0] / maxLen) * 100).toFixed(0);
+        var shadeScore = ((1 - obj[1] / maxExp) * 100).toFixed(0);
+        var coolScore = ((1 - obj[2] / maxHeat) * 100).toFixed(0);
+
+        var slot = document.createElement('div');
+        slot.style.cssText = 'margin:3px 0;padding:4px 6px;border-radius:4px;border:1px solid ' +
+          'rgba(0,0,0,0.08);background:rgba(0,0,0,0.02);';
+
+        var label = document.createElement('label');
+        label.style.cssText = 'display:flex;align-items:flex-start;gap:5px;cursor:pointer;font-size:11px;color:#2c3e50;';
+
+        var radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = 'pathChoice';
+        radio.value = idx;
+        radio.checked = idx === 0;
+        radio.style.accentColor = color;
+        radio.style.marginTop = '2px';
+        radio.addEventListener('change', function () { switchPathDisplayNSGA(parseInt(this.value)); });
+
+        var text = document.createElement('span');
+        text.innerHTML =
+          '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + color + ';vertical-align:middle;margin-right:3px;"></span>' +
+          '<b style="color:' + color + ';">解' + (idx + 1) + '</b> ' +
+          s.length.toFixed(0) + 'm' +
+          '<br>' +
+          '<span style="color:#607d8b;font-size:10px;">' +
+          '  距离 <span style="color:#00BFFF">' + distScore + '</span>' +
+          '  遮荫 <span style="color:#4CAF50">' + shadeScore + '</span>' +
+          '  凉爽 <span style="color:#9C27B0">' + coolScore + '</span>' +
+          '</span>';
+
+        label.appendChild(radio);
+        label.appendChild(text);
+        slot.appendChild(label);
+        slotsDiv.appendChild(slot);
+      });
+
+      // 默认选中第一条高亮
+      switchPathDisplayNSGA(0);
+
+      console.log('[NSGA-II] Pareto 前沿: ' + paretoPaths.length + ' 个解, 耗时 ' + elapsed + 's');
+      paretoPaths.forEach(function (p, idx) {
+        if (idx >= 8) return;
+        console.log('  解' + (idx + 1) + ': 距离=' + p.stats.length.toFixed(1) + 'm, 暴晒=' +
+          (p.objectives[1]).toFixed(3) + ', 闷热=' + (p.objectives[2]).toFixed(3) +
+          ', 遮荫=' + (p.stats.avgShade * 100).toFixed(0) + '%, 风速=' + p.stats.avgWind.toFixed(2) + 'm/s');
+      });
+    }
+
+    function switchPathDisplayNSGA(selectedIdx) {
+      navSelectedIdx = selectedIdx;
+      navCandidatePaths.forEach(function (c, idx) {
+        var isSelected = idx === selectedIdx;
+        var color = isSelected ? c.modeColor : '#555555';
+        var width = isSelected ? 8 : 3;
+        c.entities.forEach(function (ent) {
+          ent.polyline.width = width;
+          ent.polyline.material = new Cesium.PolylineGlowMaterialProperty({
+            glowPower: isSelected ? 0.3 : 0.1,
+            color: Cesium.Color.fromCssColorString(color).withAlpha(isSelected ? 0.95 : 0.25)
+          });
+        });
+      });
+    }
+
+    // 切换路径显示：选中高亮，未选中变灰
+    function switchPathDisplay(selectedIdx) {
+      navSelectedIdx = selectedIdx;
+      navCandidatePaths.forEach(function (c, idx) {
+        var isSelected = idx === selectedIdx;
+        c.entities.forEach(function (ent) {
+          var color = isSelected ? c.modeColor : '#888888';
+          var width = isSelected ? 7 : 3;
+          ent.polyline.width = width;
+          ent.polyline.material = new Cesium.PolylineGlowMaterialProperty({
+            glowPower: 0.25,
+            color: Cesium.Color.fromCssColorString(color).withAlpha(isSelected ? 0.95 : 0.3)
+          });
+        });
+      });
+    }
+
+    // ========== 多目标优化 (NSGA-II) ==========
+
+    // 多目标代价：w1=长度权重, w2=暴晒权重, w3=热力权重
+    function setEdgeCostsWeighted(w1, w2, w3) {
+      graphEdges.forEach(function (edge) {
+        var cost = w1 * edge.length;
+        if (currentShadowRatios && currentShadowRatios[edge.id] !== undefined) {
+          cost += w2 * edge.length * 3.0 * (1 - currentShadowRatios[edge.id]);
+        }
+        if (edge._windSpeed !== undefined) {
+          cost += w3 * edge.length * (2.0 / Math.max(edge._windSpeed, 0.1) + 1.5 *
+            (currentShadowRatios && currentShadowRatios[edge.id] !== undefined ? (1 - currentShadowRatios[edge.id]) : 0));
+        }
+        // 积水惩罚：积水越深，代价越大
+        if (edge._floodDepth !== undefined && edge._floodDepth > 0) {
+          cost += edge.length * Math.min(edge._floodDepth * 50, 100);
+        }
+        edge.dynamicCost = cost;
+      });
+    }
+
+    // 生成候选路径集合：加权求和参数化 + 边删除
+    function generateCandidatePaths(startId, endId) {
+      var weightCombos = [
+        [1, 0, 0], [0, 1, 0], [0, 0, 1],
+        [0.5, 0.5, 0], [0.5, 0, 0.5], [0, 0.5, 0.5],
+        [0.33, 0.33, 0.33],
+        [0.6, 0.2, 0.2], [0.2, 0.6, 0.2], [0.2, 0.2, 0.6],
+        [0.7, 0.3, 0], [0.7, 0, 0.3], [0, 0.7, 0.3],
+        [0.3, 0.7, 0], [0.3, 0, 0.7], [0, 0.3, 0.7],
+        [0.8, 0.1, 0.1], [0.1, 0.8, 0.1], [0.1, 0.1, 0.8],
+        [0.4, 0.4, 0.2], [0.4, 0.2, 0.4], [0.2, 0.4, 0.4],
+        [0.9, 0.05, 0.05], [0.05, 0.9, 0.05], [0.05, 0.05, 0.9]
+      ];
+
+      var seen = {};
+      var candidates = [];
+
+      function addPath(result) {
+        if (!result) return;
+        var key = result.edges.join(',');
+        if (seen[key]) return;
+        seen[key] = true;
+        candidates.push(result);
+      }
+
+      // Phase 1: 加权求和生成
+      weightCombos.forEach(function (w) {
+        setEdgeCostsWeighted(w[0], w[1], w[2]);
+        addPath(dijkstra(startId, endId));
+      });
+
+      // Phase 2: 对最优路径做边删除扩展
+      var topPaths = candidates.slice(0, 5);
+      topPaths.forEach(function (p) {
+        for (var ei = 0; ei < p.edges.length; ei++) {
+          var blockedEid = p.edges[ei];
+          var orig = edgeMap[blockedEid].dynamicCost;
+          edgeMap[blockedEid].dynamicCost = 1e12;
+          addPath(dijkstra(startId, endId));
+          edgeMap[blockedEid].dynamicCost = orig;
+        }
+      });
+
+      graphEdges.forEach(function (edge) { delete edge.dynamicCost; });
+
+      // 计算每条路径的三目标值
+      var evaluated = candidates.map(function (p) {
+        var s = pathStats(p.edges);
+        return { path: p, objectives: [s.length, 1 - s.avgShade, 1 / Math.max(s.avgWind, 0.01)], stats: s };
+      });
+
+      return evaluated;
+    }
+
+    // NSGA-II 非支配排序
+    function nonDominatedSort(population) {
+      var n = population.length;
+      // dominance count: 被多少个体支配
+      var domCount = new Array(n).fill(0);
+      // dominated set: 该个体支配哪些
+      var domSet = [];
+      for (var i = 0; i < n; i++) domSet.push([]);
+      // rank
+      var rank = new Array(n).fill(0);
+
+      // 计算支配关系（全部目标最小化）
+      for (var i = 0; i < n; i++) {
+        for (var j = i + 1; j < n; j++) {
+          var oi = population[i].objectives;
+          var oj = population[j].objectives;
+          var iDomJ = true, jDomI = true;
+          for (var k = 0; k < oi.length; k++) {
+            if (oi[k] > oj[k]) iDomJ = false;
+            if (oj[k] > oi[k]) jDomI = false;
+          }
+          if (iDomJ && !allEqual(oi, oj)) { domSet[i].push(j); domCount[j]++; }
+          if (jDomI && !allEqual(oi, oj)) { domSet[j].push(i); domCount[i]++; }
+        }
+      }
+
+      // 按层级分配 rank
+      var fronts = [[]];
+      for (var i = 0; i < n; i++) {
+        if (domCount[i] === 0) { rank[i] = 0; fronts[0].push(i); }
+      }
+      var fi = 0;
+      while (fi < fronts.length && fronts[fi].length > 0) {
+        var next = [];
+        fronts[fi].forEach(function (i) {
+          domSet[i].forEach(function (j) {
+            domCount[j]--;
+            if (domCount[j] === 0) { rank[j] = fi + 1; next.push(j); }
+          });
+        });
+        if (next.length > 0) fronts.push(next);
+        fi++;
+      }
+
+      // 拥挤距离（同一 front 内排序）
+      for (var f = 0; f < fronts.length; f++) {
+        if (fronts[f].length <= 2) {
+          fronts[f].forEach(function (i) { population[i].crowding = Infinity; });
+          continue;
+        }
+        var numObj = population[0].objectives.length;
+        var cd = new Array(fronts[f].length).fill(0);
+        for (var k = 0; k < numObj; k++) {
+          var sorted = fronts[f].slice().sort(function (a, b) {
+            return population[a].objectives[k] - population[b].objectives[k];
+          });
+          cd[sorted[0]] = Infinity;
+          cd[sorted[sorted.length - 1]] = Infinity;
+          var range = population[sorted[sorted.length - 1]].objectives[k] - population[sorted[0]].objectives[k];
+          if (range < 1e-10) continue;
+          for (var s = 1; s < sorted.length - 1; s++) {
+            cd[sorted[s]] += (population[sorted[s + 1]].objectives[k] - population[sorted[s - 1]].objectives[k]) / range;
+          }
+        }
+        fronts[f].forEach(function (idx, pos) { population[idx].crowding = cd[pos]; });
+      }
+
+      return { fronts: fronts, rank: rank };
+    }
+
+    function allEqual(a, b) {
+      for (var i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 1e-10) return false;
+      return true;
+    }
+
+    // 运行多目标优化
+    function runMultiObjective(startId, endId) {
+      var candidates = generateCandidatePaths(startId, endId);
+      if (candidates.length === 0) return [];
+
+      var result = nonDominatedSort(candidates);
+      var paretoIdx = result.fronts[0] || [];
+
+      // 按拥挤距离排序（多样性优先）
+      paretoIdx.sort(function (a, b) { return (candidates[b].crowding || 0) - (candidates[a].crowding || 0); });
+
+      console.log('[NSGA-II] 候选路径: ' + candidates.length + ', Pareto前沿: ' + paretoIdx.length + ' 个');
+
+      return paretoIdx.map(function (idx, order) {
+        var c = candidates[idx];
+        return { path: c.path, stats: c.stats, objectives: c.objectives, crowding: c.crowding };
+      });
+    }
+
+    // Pareto 路径配色
+    var PARETO_COLORS = ['#00BFFF', '#4CAF50', '#9C27B0', '#FF9800', '#E91E63', '#00BCD4', '#CDDC39', '#FF5722',
+      '#795548', '#607D8B', '#FFEB3B', '#8BC34A', '#03A9F4', '#F44336', '#673AB7', '#009688'];
+
+    function resetNavigation() {
+      navState.start = null;
+      navState.end = null;
+      navState.active = false;
+      navState.pathEntities.forEach(function (e) { viewer.entities.remove(e); });
+      navState.pathEntities = [];
+      navCandidatePaths.forEach(function (c) {
+        c.entities.forEach(function (e) { viewer.entities.remove(e); });
+      });
+      navCandidatePaths = [];
+      clearAiTargetMarkers();
+      aiPendingData = null;
+      navSelectedIdx = 0;
+      if (navState.startMarker) { viewer.entities.remove(navState.startMarker); navState.startMarker = null; }
+      if (navState.endMarker) { viewer.entities.remove(navState.endMarker); navState.endMarker = null; }
+
+      document.getElementById('navStartClick').textContent = '点击地图';
+      document.getElementById('navStartClick').style.color = '#607d8b';
+      document.getElementById('navEndClick').textContent = '点击地图';
+      document.getElementById('navEndClick').style.color = '#607d8b';
+      document.getElementById('navStartSel').selectedIndex = 0;
+      document.getElementById('navEndSel').selectedIndex = 0;
+      document.getElementById('pathResult').style.display = 'none';
+    }
+
+    // 启动导航按钮
+    document.getElementById('btnStartNav').addEventListener('click', function () {
+      var panel = document.getElementById('navPanel');
+      if (panel.style.display === 'none') {
+        panel.style.display = 'block';
+        navState.active = true;
+        setupNavClickHandler();
+        populateNavBuildingSelects();
+        this.textContent = '关闭导航';
+      } else {
+        resetNavigation();
+        panel.style.display = 'none';
+        this.textContent = '启动导航';
+      }
+    });
+
+    // 建筑下拉框选择同步
+    document.getElementById('navStartSel').addEventListener('change', function () {
+      if (this.value) setNavStart(this.value);
+    });
+    document.getElementById('navEndSel').addEventListener('change', function () {
+      if (this.value) setNavEnd(this.value);
+    });
+
+    // 计算路线按钮
+    document.getElementById('btnCalcRoute').addEventListener('click', function () {
+      calcRoute();
+    });
+
+    // 重置导航
+    document.getElementById('btnResetNav').addEventListener('click', function () {
+      resetNavigation();
+    });
+
+    // ========== 事件绑定 ==========
+
+    // 时间滑块
+    document.getElementById('timeSlider').addEventListener('input', function () {
+      var hours = parseFloat(this.value);
+      var h = Math.floor(hours);
+      var m = Math.round((hours - h) * 60);
+      document.getElementById('timeDisplay').textContent =
+        String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+
+      var date = new Date(2025, 6, 21, h, m, 0);
+      viewer.clock.currentTime = Cesium.JulianDate.fromDate(date);
+
+      // 热力图可见时：使用预加载数据瞬间切换
+      if (heatmapVisible) {
+        var snapped = Math.round(hours / PRELOAD_STEP) * PRELOAD_STEP;
+        if (preloadedData[snapped]) {
+          switchToPreloadedTime(snapped);
+        }
+      }
+    });
+
+    // 阴影分析按钮
+    document.getElementById('btnAnalyze').addEventListener('click', function () {
+      if (!tilesetLoaded) {
+        alert('3D 模型尚未加载完成，请等待');
+        return;
+      }
+      if (isAnalyzing) return;
+      isAnalyzing = true;
+      this.disabled = true;
+      resetNavigation();
+      document.getElementById('analyzeStatus').textContent = '正在准备分析...';
+
+      // 确保时间已设置
+      var hours = parseFloat(document.getElementById('timeSlider').value);
+      var h = Math.floor(hours);
+      var m = Math.round((hours - h) * 60);
+      var date = new Date(2025, 6, 21, h, m, 0);
+      viewer.clock.currentTime = Cesium.JulianDate.fromDate(date);
+
+      // 等一帧让 shadow 更新
+      setTimeout(function () {
+        runShadowAnalysis(function (ratios) {
+          currentShadowRatios = ratios;
+          isAnalyzing = false;
+          document.getElementById('btnAnalyze').disabled = false;
+          document.getElementById('analyzeStatus').textContent = '分析完成，点击路网节点开始导航';
+          document.getElementById('shadeLegend').style.display = 'block';
+          document.getElementById('heatmapSection').style.display = 'block';
+        });
+      }, 500);
+    });
+
+    // ========== 辅助函数 ==========
+
+    function flyToRoadNetwork() {
+      viewer.camera.flyTo({
+        destination: Cesium.Cartesian3.fromDegrees(114.613, 30.459, 1200),
+        orientation: {
+          heading: Cesium.Math.toRadians(0),
+          pitch: Cesium.Math.toRadians(-45),
+          roll: 0.0
+        },
+        duration: 2
+      });
+    }
+
+    function hideLoading() {
+      setTimeout(function () {
+        document.getElementById('loading').classList.add('hidden');
+      }, 500);
+    }
+
+    // 3秒超时保底
+    setTimeout(function () {
+      if (!tilesetLoaded) {
+        flyToRoadNetwork();
+        hideLoading();
+      }
+    }, 3000);
+
+    // ========== 实时天气（高德 API） ==========
+    var AMAP_KEY = '3463dbb49471ee21ed97ac1730f4cb39';
+
+    function fetchWeather() {
+      fetch('https://restapi.amap.com/v3/weather/weatherInfo?key=' + AMAP_KEY + '&city=420100&extensions=base')
+        .then(function (r) { return r.json(); })
+        .then(function (res) {
+          if (res.status !== '1' || !res.lives || res.lives.length === 0) {
+            document.getElementById('weatherLoading').textContent = '天气数据获取失败';
+            return;
+          }
+          var d = res.lives[0];
+          document.getElementById('wWeather').textContent = d.weather;
+          document.getElementById('wTemp').textContent = d.temperature + '℃';
+          document.getElementById('wTemp').style.color =
+            parseFloat(d.temperature) >= 35 ? '#f87171' :
+            parseFloat(d.temperature) >= 30 ? '#fbbf24' : '#f8fafc';
+          document.getElementById('wWind').textContent = d.winddirection + '风';
+          document.getElementById('wPower').textContent = d.windpower + '级';
+          document.getElementById('wHumidity').textContent = d.humidity + '%';
+          document.getElementById('weatherTime').textContent = d.reporttime;
+
+          document.getElementById('weatherLoading').style.display = 'none';
+          document.getElementById('weatherContent').style.display = 'block';
+        })
+        .catch(function (e) {
+          console.warn('天气获取失败:', e);
+          document.getElementById('weatherLoading').textContent = '天气数据获取失败';
+        });
+    }
+
+    fetchWeather();
+    setInterval(fetchWeather, 30 * 60 * 1000); // 每 30 分钟刷新
+
+    // ========== 天气预报（高德 all 扩展） ==========
+    var forecastData = null;
+
+    function fetchForecast() {
+      fetch('https://restapi.amap.com/v3/weather/weatherInfo?key=' + AMAP_KEY + '&city=420100&extensions=all')
+        .then(function (r) { return r.json(); })
+        .then(function (res) {
+          if (res.status !== '1' || !res.forecasts || res.forecasts.length === 0) {
+            console.warn('[天气预报] 获取失败: 无预报数据');
+            return;
+          }
+          forecastData = res.forecasts[0];
+          console.log('[天气预报] 已加载 ' + forecastData.casts.length + ' 天预报, 发布时间: ' + forecastData.reporttime);
+          populateForecastSelect();
+        })
+        .catch(function (e) {
+          console.warn('[天气预报] 获取失败:', e);
+        });
+    }
+
+    function populateForecastSelect() {
+      var sel = document.getElementById('forecastSelect');
+      while (sel.options.length > 1) sel.remove(1);
+      if (!forecastData || !forecastData.casts) return;
+
+      var weekNames = ['日', '一', '二', '三', '四', '五', '六'];
+      forecastData.casts.forEach(function (cast) {
+        var dateShort = cast.date.substring(5);
+        var weekDay = weekNames[parseInt(cast.week) % 7];
+        var label = dateShort + ' 周' + weekDay;
+
+        var dayOpt = document.createElement('option');
+        dayOpt.value = cast.date + '|day';
+        dayOpt.textContent = label + ' 白天 ' + cast.dayweather + ' ' + cast.daywind + '风' + cast.daypower + ' ' + cast.daytemp + '℃';
+        sel.appendChild(dayOpt);
+
+        var nightOpt = document.createElement('option');
+        nightOpt.value = cast.date + '|night';
+        nightOpt.textContent = label + ' 夜间 ' + cast.nightweather + ' ' + cast.nightwind + '风' + cast.nightpower + ' ' + cast.nighttemp + '℃';
+        sel.appendChild(nightOpt);
+      });
+    }
+
+    // 预报选择监听和 fetchForecast 已移至底部统一管理
+
+    // ========== 风场模拟（建筑足迹 + 流动箭头） ==========
+    var windFieldEntities = [];
+    var windVisible = false;
+    var currentWindSpeeds = null;
+    var WIND_GRID_SIZE = 10;
+
+    // 蒲福等级 → 风速 m/s 中位值
+    var BEAUFORT_MPS = [0.1, 0.9, 2.5, 4.4, 6.7, 9.4, 12.3, 15.5, 18.9];
+    // 风向文字 → 吹来方向角度（北=0 顺时针）
+    var DIR_DEG = { '北': 0, '东北': 45, '东': 90, '东南': 135, '南': 180, '西南': 225, '西': 270, '西北': 315 };
+
+    function getBaseWind() {
+      var sel = document.getElementById('forecastSelect');
+      var val = sel ? sel.value : 'live';
+
+      // 优先使用选中的预报
+      if (val !== 'live' && forecastData) {
+        var parts = val.split('|');
+        var date = parts[0], period = parts[1];
+        var cast = null;
+        for (var i = 0; i < forecastData.casts.length; i++) {
+          if (forecastData.casts[i].date === date) { cast = forecastData.casts[i]; break; }
+        }
+        if (cast) {
+          var isDay = period === 'day';
+          var windDir = isDay ? cast.daywind : cast.nightwind;
+          var windPower = isDay ? cast.daypower : cast.nightpower;
+          var level = parseInt(windPower) || 3;
+          var speed = BEAUFORT_MPS[Math.min(level, 8)];
+          var dirText = windDir.replace('风', '');
+          var fromDeg = DIR_DEG[dirText];
+          if (fromDeg === undefined) fromDeg = 180;
+          var flowDeg = (fromDeg + 180) % 360;
+          var rad = Cesium.Math.toRadians(flowDeg);
+          console.log('[风场] 预报: ' + date + ' ' + (isDay ? '白天' : '夜间') + ' ' + windDir + '风' + windPower + ' → speed=' + speed.toFixed(1) + 'm/s, flowDeg=' + flowDeg);
+          return { speed: speed, dx: Math.sin(rad), dy: Math.cos(rad), flowDeg: flowDeg };
+        }
+      }
+
+      // 回退：使用当前实况天气
+      var pText = document.getElementById('wPower').textContent;
+      var level = parseInt(pText) || 3;
+      var speed = BEAUFORT_MPS[Math.min(level, 8)];
+      var dirText = (document.getElementById('wWind').textContent || '南风').replace('风', '');
+      var fromDeg = DIR_DEG[dirText];
+      if (fromDeg === undefined) fromDeg = 180;
+      var flowDeg = (fromDeg + 180) % 360;
+      var rad = Cesium.Math.toRadians(flowDeg);
+      console.log('[风场] 实况: wPower="' + pText + '" → level=' + level + ' speed=' + speed.toFixed(1) + 'm/s, flowDeg=' + flowDeg);
+      return { speed: speed, dx: Math.sin(rad), dy: Math.cos(rad), flowDeg: flowDeg };
+    }
+
+    function windToColor(speed, maxSpd) {
+      var t = Math.min(speed / maxSpd, 1);
+      var r, g, b;
+      if (t < 0.25) {
+        var s = t / 0.25;
+        r = 0.17 + s * 0.1; g = 0.4 + s * 0.46; b = 1.0 - s * 0.2;
+      } else if (t < 0.5) {
+        var s = (t - 0.25) / 0.25;
+        r = s * 0.2; g = 0.86 + s * 0.04; b = 0.8 * (1 - s);
+      } else if (t < 0.75) {
+        var s = (t - 0.5) / 0.25;
+        r = 0.2 + s * 0.8; g = 0.9 - s * 0.06; b = 0;
+      } else {
+        var s = (t - 0.75) / 0.25;
+        r = 1.0; g = 0.84 * (1 - s); b = 0;
+      }
+      return new Cesium.Color(r, g, b, 0.45);
+    }
+
+    // 将建筑 OBB 投影为地面 2D 矩形（本地 ENU 坐标），不做收缩
+    function buildingsToGround2D() {
+      if (!cachedTileBoxes) { console.log('[风场] cachedTileBoxes 为空!'); return []; }
+      var result = [];
+      cachedTileBoxes.forEach(function (obb) {
+        var cn = getOBBCorners(obb);
+        var lc = cn.map(function (c) { return ecefToLocal(c); });
+        var x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, zm = -Infinity;
+        lc.forEach(function (p) {
+          if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x;
+          if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y;
+          if (p.z > zm) zm = p.z;
+        });
+        if (zm > 1 && x1 > x0 && y1 > y0) {
+          result.push({ x0: x0, x1: x1, y0: y0, y1: y1, h: zm });
+        }
+      });
+      console.log('[风场] buildingsToGround2D: ' + cachedTileBoxes.length + ' OBB → ' + result.length + ' 个矩形（无收缩）');
+      return result;
+    }
+
+    // ===== 多边形建筑几何工具 =====
+
+    // 射线法：点是否在多边形内
+    function ptInPoly(px, py, poly) {
+      var inside = false;
+      var n = poly.length;
+      for (var i = 0, j = n - 1; i < n; j = i++) {
+        var xi = poly[i].x, yi = poly[i].y;
+        var xj = poly[j].x, yj = poly[j].y;
+        if (((yi > py) !== (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi)) {
+          inside = !inside;
+        }
+      }
+      return inside;
+    }
+
+    // 点到线段最短距离
+    function distPtToSeg(px, py, ax, ay, bx, by) {
+      var dx = bx - ax, dy = by - ay;
+      var lenSq = dx * dx + dy * dy;
+      if (lenSq < 0.0001) return Math.sqrt((px - ax) * (px - ax) + (py - ay) * (py - ay));
+      var t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+      var projX = ax + t * dx, projY = ay + t * dy;
+      return Math.sqrt((px - projX) * (px - projX) + (py - projY) * (py - projY));
+    }
+
+    // 点到多边形边界的最短距离（负值=在内部）
+    function distToPoly(px, py, poly) {
+      var inside = ptInPoly(px, py, poly);
+      var minDist = Infinity;
+      var n = poly.length;
+      for (var i = 0; i < n; i++) {
+        var j = (i + 1) % n;
+        var d = distPtToSeg(px, py, poly[i].x, poly[i].y, poly[j].x, poly[j].y);
+        if (d < minDist) minDist = d;
+      }
+      return inside ? -minDist : minDist;
+    }
+
+    // 查找多边形最近边的外法线方向
+    function nearestEdgeNormal(px, py, poly) {
+      var minD = Infinity, bestNx = 0, bestNy = 0;
+      var n = poly.length;
+      for (var i = 0; i < n; i++) {
+        var j = (i + 1) % n;
+        var ax = poly[i].x, ay = poly[i].y, bx = poly[j].x, by = poly[j].y;
+        var dx = bx - ax, dy = by - ay;
+        var lenSq = dx * dx + dy * dy;
+        var t = lenSq > 0.0001 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
+        var projX = ax + t * dx, projY = ay + t * dy;
+        var ddx = px - projX, ddy = py - projY;
+        var d = Math.sqrt(ddx * ddx + ddy * ddy);
+        if (d < minD) {
+          minD = d;
+          if (d > 0.01) { bestNx = ddx / d; bestNy = ddy / d; }
+          else { var el = Math.sqrt(lenSq); if (el > 0.01) { bestNx = -dy / el; bestNy = dx / el; } }
+        }
+      }
+      return { dist: minD, nx: bestNx, ny: bestNy };
+    }
+
+    // 计算多边形包围盒（用于快速过滤）
+    function polyBounds(poly) {
+      var x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (var i = 0; i < poly.length; i++) {
+        if (poly[i].x < x0) x0 = poly[i].x; if (poly[i].x > x1) x1 = poly[i].x;
+        if (poly[i].y < y0) y0 = poly[i].y; if (poly[i].y > y1) y1 = poly[i].y;
+      }
+      return { x0: x0, x1: x1, y0: y0, y1: y1 };
+    }
+
+    // 获取附近建筑（基于包围盒快速过滤）
+    function getNearbyBuildings(x, y, radius) {
+      if (!buildingFootprints) return [];
+      var near = [];
+      for (var b = 0; b < buildingFootprints.length; b++) {
+        var bld = buildingFootprints[b];
+        for (var p = 0; p < bld.parts.length; p++) {
+          var bb = polyBounds(bld.parts[p]);
+          if (x + radius >= bb.x0 && x - radius <= bb.x1 && y + radius >= bb.y0 && y - radius <= bb.y1) {
+            near.push(bld);
+            break;
+          }
+        }
+      }
+      return near;
+    }
+
+    // 点到附近建筑群的最短距离
+    function nearestBldDistPoly(x, y, nearBlds) {
+      var min = Infinity;
+      for (var b = 0; b < nearBlds.length; b++) {
+        for (var p = 0; p < nearBlds[b].parts.length; p++) {
+          var d = distToPoly(x, y, nearBlds[b].parts[p]);
+          if (Math.abs(d) < Math.abs(min)) min = d;
+        }
+      }
+      return min;
+    }
+
+    // 沿方向射线检测附近建筑
+    function distInDirPoly(ox, oy, dx, dy, nearBlds, maxD) {
+      for (var d = 2; d <= maxD; d += 2) {
+        var px = ox + dx * d, py = oy + dy * d;
+        for (var b = 0; b < nearBlds.length; b++) {
+          for (var p = 0; p < nearBlds[b].parts.length; p++) {
+            if (ptInPoly(px, py, nearBlds[b].parts[p])) return d;
+          }
+        }
+      }
+      return maxD;
+    }
+
+    // 检查点是否在附近任何建筑内
+    function ptInAnyBldPoly(x, y, nearBlds) {
+      for (var b = 0; b < nearBlds.length; b++) {
+        for (var p = 0; p < nearBlds[b].parts.length; p++) {
+          if (ptInPoly(x, y, nearBlds[b].parts[p])) return { bld: nearBlds[b], partIdx: p };
+        }
+      }
+      return null;
+    }
+
+    function computeWindField() {
+      var t0 = performance.now();
+      var w = getBaseWind();
+      console.log('[风场] 参数: ' + w.speed.toFixed(1) + ' m/s, 流向 ' + w.flowDeg + '°, 建筑 ' + (buildingFootprints ? buildingFootprints.length : 0) + ' 栋, 树林 ' + (treePolygons ? treePolygons.length : 0) + ' 块, 湖泊 ' + (lakePolygons ? lakePolygons.length : 0) + ' 个');
+
+      var e0 = Infinity, e1 = -Infinity, n0 = Infinity, n1 = -Infinity;
+      graphNodes.forEach(function (nd) {
+        var lp = lonlatToLocal(nd.lon, nd.lat);
+        if (lp.x < e0) e0 = lp.x; if (lp.x > e1) e1 = lp.x;
+        if (lp.y < n0) n0 = lp.y; if (lp.y > n1) n1 = lp.y;
+      });
+      e0 -= 30; n0 -= 30; e1 += 30; n1 += 30;
+
+      var gs = WIND_GRID_SIZE;
+      var cols = Math.ceil((e1 - e0) / gs) + 1;
+      var rows = Math.ceil((n1 - n0) / gs) + 1;
+      var grid = [];
+      var dirGrid = [];
+
+      for (var r = 0; r < rows; r++) {
+        grid[r] = [];
+        dirGrid[r] = [];
+        for (var c = 0; c < cols; c++) {
+          var x = e0 + c * gs, y = n0 + r * gs;
+
+          var near = getNearbyBuildings(x, y, 80);
+
+          // 距离衰减
+          var minDist = nearestBldDistPoly(x, y, near);
+          var sf = 1.0;
+
+          if (minDist < 0) {
+            sf = Math.max(0.02, 0.3 * (1 + minDist / 20));
+          } else if (minDist < 20) {
+            sf = 0.3 + 0.7 * (minDist / 20);
+          }
+
+          // ① 尾流减速
+          var upD = distInDirPoly(x, y, -w.dx, -w.dy, near, 80);
+          if (upD < 80) {
+            sf *= 0.15 + 0.85 * (1 - Math.exp(-upD / 25));
+          }
+
+          // ② 狭管加速
+          var cx = w.dy, cy = -w.dx;
+          var gapL = distInDirPoly(x, y, -cx, -cy, near, 40);
+          var gapR = distInDirPoly(x, y, cx, cy, near, 40);
+          var gap = gapL + gapR;
+          if (gap < 80) {
+            sf *= Math.min(Math.sqrt(80 / Math.max(gap, 4)), 2.5);
+          }
+
+          // ③ 迎面减速
+          var dnD = distInDirPoly(x, y, w.dx, w.dy, near, 12);
+          if (dnD < 12) {
+            sf *= 0.4 + 0.6 * (dnD / 12);
+          }
+
+          // ④ 树林冠层衰减：风穿过树冠时速度降低
+          if (treePolygons) {
+            for (var ti = 0; ti < treePolygons.length; ti++) {
+              var tbb = polyBounds(treePolygons[ti]);
+              if (x + 15 < tbb.x0 || x - 15 > tbb.x1 || y + 15 < tbb.y0 || y - 15 > tbb.y1) continue;
+              var td = distToPoly(x, y, treePolygons[ti]);
+              if (td < 0) {
+                // 树冠内部：重度衰减
+                sf *= 0.3;
+                break;
+              } else if (td < 15) {
+                // 树冠边缘：渐变衰减
+                sf *= 0.5 + 0.5 * (td / 15);
+                break;
+              }
+            }
+          }
+
+          grid[r][c] = w.speed * Math.max(sf, 0);
+
+          // 方向偏转：遇到多边形建筑时绕行
+          var localDx = w.dx, localDy = w.dy;
+          var hitResult = ptInAnyBldPoly(x, y, near);
+          if (hitResult) {
+            // 在建筑内部：推向最近边的外法线方向
+            var poly = hitResult.bld.parts[hitResult.partIdx];
+            var ne = nearestEdgeNormal(x, y, poly);
+            localDx = ne.nx;
+            localDy = ne.ny;
+          } else {
+            // 建筑外：根据距离产生偏转和分流
+            for (var bi = 0; bi < near.length; bi++) {
+              var bld = near[bi];
+              // 计算建筑多边形的几何中心
+              var bcx = 0, bcy = 0, ptCount = 0;
+              for (var pi = 0; pi < bld.parts.length; pi++) {
+                for (var vi = 0; vi < bld.parts[pi].length; vi++) {
+                  bcx += bld.parts[pi][vi].x; bcy += bld.parts[pi][vi].y; ptCount++;
+                }
+              }
+              if (ptCount > 0) { bcx /= ptCount; bcy /= ptCount; }
+
+              // 到最近多边形边界的距离
+              var minBDist = Infinity;
+              for (var pi = 0; pi < bld.parts.length; pi++) {
+                var d = Math.abs(distToPoly(x, y, bld.parts[pi]));
+                if (d < minBDist) minBDist = d;
+              }
+
+              if (minBDist > 0.1 && minBDist < 35) {
+                var str = Math.pow((35 - minBDist) / 35, 1.5);
+                var sideX = x - bcx, sideY = y - bcy;
+                var cross = w.dx * sideY - w.dy * sideX;
+                var perpX, perpY;
+                if (cross >= 0) { perpX = -w.dy; perpY = w.dx; }
+                else { perpX = w.dy; perpY = -w.dx; }
+                // 向外推力
+                var sideLen = Math.sqrt(sideX * sideX + sideY * sideY);
+                if (sideLen > 0.01) {
+                  localDx += perpX * str * 2.5 + (sideX / sideLen) * str * 0.6;
+                  localDy += perpY * str * 2.5 + (sideY / sideLen) * str * 0.6;
+                }
+              }
+            }
+          }
+
+          // ⑤ 湖泊热力环流：白天湖风（湖→陆），夜间陆风（陆→湖）
+          // 按湖岸线最近点计算方向，贴合实际湖岸形状
+          if (lakePolygons) {
+            var fSel = document.getElementById('forecastSelect');
+            var fVal = fSel ? fSel.value : 'live';
+            var isDaytime = true;
+            if (fVal !== 'live') {
+              isDaytime = fVal.indexOf('|day') >= 0;
+            } else {
+              var nowH = new Date().getHours();
+              isDaytime = nowH >= 6 && nowH < 18;
+            }
+
+            for (var li = 0; li < lakePolygons.length; li++) {
+              var lake = lakePolygons[li];
+              var bb = polyBounds(lake.pts);
+              var scanR = lake.radius * 3.5;
+              if (x + scanR < bb.x0 || x - scanR > bb.x1 || y + scanR < bb.y0 || y - scanR > bb.y1) continue;
+
+              // 找到湖岸线上离当前点最近的点
+              var nearestShoreX = 0, nearestShoreY = 0, shoreDist = Infinity;
+              var nPts = lake.pts.length;
+              for (var si = 0; si < nPts; si++) {
+                var sj = (si + 1) % nPts;
+                var ax = lake.pts[si].x, ay = lake.pts[si].y;
+                var bx = lake.pts[sj].x, by = lake.pts[sj].y;
+                var edx = bx - ax, edy = by - ay;
+                var eLenSq = edx * edx + edy * edy;
+                var et = eLenSq > 0.0001 ? Math.max(0, Math.min(1, ((x - ax) * edx + (y - ay) * edy) / eLenSq)) : 0;
+                var px = ax + et * edx, py = ay + et * edy;
+                var ddx = x - px, ddy = y - py;
+                var dd = Math.sqrt(ddx * ddx + ddy * ddy);
+                if (dd < shoreDist) {
+                  shoreDist = dd;
+                  nearestShoreX = px; nearestShoreY = py;
+                }
+              }
+              if (shoreDist > scanR || shoreDist < 0.1) continue;
+
+              // 方向：从湖岸最近点指向当前点（白天向外），或反向（夜间向内）
+              var shoreNormX = (x - nearestShoreX) / shoreDist;
+              var shoreNormY = (y - nearestShoreY) / shoreDist;
+              var strength = Math.pow(1 - shoreDist / scanR, 2) * 0.4;
+              var thermX = isDaytime ? shoreNormX : -shoreNormX;
+              var thermY = isDaytime ? shoreNormY : -shoreNormY;
+              localDx = localDx * (1 - strength) + thermX * strength;
+              localDy = localDy * (1 - strength) + thermY * strength;
+            }
+          }
+
+          var dLen = Math.sqrt(localDx * localDx + localDy * localDy);
+          if (dLen > 0.01) { localDx /= dLen; localDy /= dLen; }
+          dirGrid[r][c] = { dx: localDx, dy: localDy };
+        }
+      }
+
+      var elapsed = ((performance.now() - t0) / 1000).toFixed(2);
+
+      var gMin = Infinity, gMax = -Infinity, gSum = 0, gCount = 0, insideCount = 0;
+      for (var rr = 0; rr < rows; rr++) {
+        for (var cc = 0; cc < cols; cc++) {
+          var v = grid[rr][cc];
+          if (v === 0) { insideCount++; continue; }
+          if (v < gMin) gMin = v;
+          if (v > gMax) gMax = v;
+          gSum += v; gCount++;
+        }
+      }
+      console.log('[风场] 网格: ' + cols + '×' + rows + '=' + (cols * rows) + ' 格, 建筑内=' + insideCount +
+        ', 有效格=' + gCount + ', min=' + (gCount > 0 ? gMin.toFixed(2) : 'N/A') +
+        ', max=' + (gCount > 0 ? gMax.toFixed(2) : 'N/A') + ', avg=' + (gCount > 0 ? (gSum / gCount).toFixed(2) : 'N/A'));
+      console.log('[风场] 路网范围: E=[' + e0.toFixed(0) + ',' + e1.toFixed(0) + '] N=[' + n0.toFixed(0) + ',' + n1.toFixed(0) + ']');
+      console.log('[风场] 计算完成: 耗时 ' + elapsed + 's');
+      return { grid: grid, dirGrid: dirGrid, rows: rows, cols: cols, e0: e0, n0: n0, gs: gs, speed: w.speed, dx: w.dx, dy: w.dy };
+    }
+
+    // 在路网缓冲区采样风速（双线性插值）
+    function sampleRoadWind(wd) {
+      var speeds = {};
+      graphEdges.forEach(function (edge) {
+        var samples = generateBufferSamples(edge);
+        if (samples.length === 0) { speeds[edge.id] = wd.speed; return; }
+        var total = 0;
+        for (var i = 0; i < samples.length; i++) {
+          var gc = (samples[i].x - wd.e0) / wd.gs;
+          var gr = (samples[i].y - wd.n0) / wd.gs;
+          var c0 = Math.floor(gc), r0 = Math.floor(gr);
+          if (c0 < 0 || c0 >= wd.cols - 1 || r0 < 0 || r0 >= wd.rows - 1) { total += wd.speed; continue; }
+          var fc = gc - c0, fr = gr - r0;
+          total += wd.grid[r0][c0] * (1 - fc) * (1 - fr) +
+                   wd.grid[r0][c0 + 1] * fc * (1 - fr) +
+                   wd.grid[r0 + 1][c0] * (1 - fc) * fr +
+                   wd.grid[r0 + 1][c0 + 1] * fc * fr;
+        }
+        speeds[edge.id] = total / samples.length;
+      });
+      return speeds;
+    }
+
+    // ===== 风场插值工具（保留） =====
+    var cachedWindGrid = null;
+
+    function getWindSpeedAt(x, y, wd) {
+      var gc = (x - wd.e0) / wd.gs;
+      var gr = (y - wd.n0) / wd.gs;
+      var c0 = Math.floor(gc), r0 = Math.floor(gr);
+      if (c0 < 0 || c0 >= wd.cols - 1 || r0 < 0 || r0 >= wd.rows - 1) return -1;
+      var fc = gc - c0, fr = gr - r0;
+      return wd.grid[r0][c0] * (1 - fc) * (1 - fr) +
+             wd.grid[r0][c0 + 1] * fc * (1 - fr) +
+             wd.grid[r0 + 1][c0] * (1 - fc) * fr +
+             wd.grid[r0 + 1][c0 + 1] * fc * fr;
+    }
+
+    function getWindDirAt(x, y, wd) {
+      if (!wd.dirGrid) return { dx: wd.dx, dy: wd.dy };
+      var gc = (x - wd.e0) / wd.gs;
+      var gr = (y - wd.n0) / wd.gs;
+      var c0 = Math.floor(gc), r0 = Math.floor(gr);
+      if (c0 < 0 || c0 >= wd.cols - 1 || r0 < 0 || r0 >= wd.rows - 1) return { dx: wd.dx, dy: wd.dy };
+      var fc = gc - c0, fr = gr - r0;
+      var g00 = wd.dirGrid[r0][c0], g10 = wd.dirGrid[r0][c0 + 1];
+      var g01 = wd.dirGrid[r0 + 1][c0], g11 = wd.dirGrid[r0 + 1][c0 + 1];
+      var dx = g00.dx * (1 - fc) * (1 - fr) + g10.dx * fc * (1 - fr) + g01.dx * (1 - fc) * fr + g11.dx * fc * fr;
+      var dy = g00.dy * (1 - fc) * (1 - fr) + g10.dy * fc * (1 - fr) + g01.dy * (1 - fc) * fr + g11.dy * fc * fr;
+      var len = Math.sqrt(dx * dx + dy * dy);
+      if (len > 0.01) { dx /= len; dy /= len; }
+      return { dx: dx, dy: dy };
+    }
+
+    // ===== 流动箭头可视化系统 =====
+    var ARROW_COUNT = 2500;
+    var ARROW_SPEED_FACTOR = 0.5;
+    var ARROW_MAX_AGE = 100;
+    var arrowBillboards = null;
+    var arrowLineCollection = null;
+    var arrowStates = [];
+    var arrowAnimRunning = false;
+
+    // 绘制箭头纹理（Canvas → 图片）
+    function createArrowCanvas() {
+      var size = 64;
+      var canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      var ctx = canvas.getContext('2d');
+      var cx = size / 2, cy = size / 2;
+
+      // 箭头指向正上方（北），后续通过 rotation 旋转到风向
+      var headLen = size * 0.28;
+      var headHalfW = size * 0.18;
+      var tailW = size * 0.06;
+      var tailLen = size * 0.22;
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      // 箭头尖端（顶部中央）
+      ctx.moveTo(cx, cy - headLen - tailLen);
+      // 箭头右翼
+      ctx.lineTo(cx + headHalfW, cy - tailLen);
+      // 右侧内凹
+      ctx.lineTo(cx + tailW, cy - tailLen);
+      // 箭尾右侧
+      ctx.lineTo(cx + tailW, cy + tailLen * 0.3);
+      // 箭尾左侧
+      ctx.lineTo(cx - tailW, cy + tailLen * 0.3);
+      // 左侧内凹
+      ctx.lineTo(cx - tailW, cy - tailLen);
+      // 箭头左翼
+      ctx.lineTo(cx - headHalfW, cy - tailLen);
+      ctx.closePath();
+      ctx.fill();
+      return canvas;
+    }
+
+    function startArrowAnimation(wd) {
+      stopArrowAnimation();
+      cachedWindGrid = wd;
+
+      var maxE = wd.e0 + (wd.cols - 1) * wd.gs;
+      var maxN = wd.n0 + (wd.rows - 1) * wd.gs;
+      var rangeE = maxE - wd.e0, rangeN = maxN - wd.n0;
+
+      var arrowCanvas = createArrowCanvas();
+
+      // 创建 Billboard 集合
+      arrowBillboards = new Cesium.BillboardCollection();
+
+      arrowStates = [];
+      for (var i = 0; i < ARROW_COUNT; i++) {
+        var px = wd.e0 + Math.random() * rangeE;
+        var py = wd.n0 + Math.random() * rangeN;
+
+        var speed = getWindSpeedAt(px, py, wd);
+        if (speed < 0) speed = 0;
+        var dir = getWindDirAt(px, py, wd);
+        var ratio = wd.speed > 0 ? speed / wd.speed : 0;
+        var color = windToColor(speed > 0 ? speed : wd.speed * 0.1, wd.speed * 2);
+
+        var ll = localToLonLat(px, py);
+        var bb = arrowBillboards.add({
+          position: Cesium.Cartesian3.fromDegrees(ll.lon, ll.lat, 12),
+          image: arrowCanvas,
+          color: color.withAlpha(0.7),
+          scale: 0.25 + 0.15 * Math.min(ratio, 2),
+          rotation: -Math.atan2(dir.dx, dir.dy),
+          alignedAxis: Cesium.Cartesian3.UNIT_Z,
+          horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+          verticalOrigin: Cesium.VerticalOrigin.CENTER
+        });
+
+        arrowStates.push({
+          x: px, y: py,
+          age: Math.floor(Math.random() * ARROW_MAX_AGE),
+          maxAge: ARROW_MAX_AGE + Math.floor(Math.random() * 60),
+          billboard: bb
+        });
+      }
+
+      viewer.scene.primitives.add(arrowBillboards);
+
+      // 为每条路段创建流动指示线（沿路段方向的小线段，密度反映风速）
+      arrowLineCollection = new Cesium.PolylineCollection();
+      graphEdges.forEach(function (edge) {
+        var ws = currentWindSpeeds[edge.id];
+        if (!ws) return;
+        var ratio = wd.speed > 0 ? ws / wd.speed : 0;
+        var density = Math.max(2, Math.min(8, Math.round(ratio * 5)));
+        var color = windToColor(ws, wd.speed * 2);
+        var coords = edge.coordinates;
+
+        for (var k = 0; k < density; k++) {
+          var t1 = k / density;
+          var t2 = (k + 0.5) / density;
+          var p1 = interpolateAlongPolyline(coords, t1);
+          var p2 = interpolateAlongPolyline(coords, t2);
+          var line = arrowLineCollection.add({
+            positions: [
+              Cesium.Cartesian3.fromDegrees(p1[0], p1[1], 18),
+              Cesium.Cartesian3.fromDegrees(p2[0], p2[1], 18)
+            ],
+            width: Math.max(1.5, 2 * ratio)
+          });
+          line.material = Cesium.Material.fromType('Color', { color: color.withAlpha(0.6) });
+        }
+      });
+      viewer.scene.primitives.add(arrowLineCollection);
+
+      arrowAnimRunning = true;
+      console.log('[风场] 流动箭头启动: ' + ARROW_COUNT + ' 个箭头');
+    }
+
+    function stopArrowAnimation() {
+      arrowAnimRunning = false;
+      if (arrowBillboards) {
+        viewer.scene.primitives.remove(arrowBillboards);
+        arrowBillboards = null;
+      }
+      if (arrowLineCollection) {
+        viewer.scene.primitives.remove(arrowLineCollection);
+        arrowLineCollection = null;
+      }
+      arrowStates = [];
+    }
+
+    function animateArrows() {
+      if (!arrowAnimRunning || !arrowStates.length || !arrowBillboards || !cachedWindGrid) return;
+
+      var wd = cachedWindGrid;
+      var maxE = wd.e0 + (wd.cols - 1) * wd.gs;
+      var maxN = wd.n0 + (wd.rows - 1) * wd.gs;
+      var rangeE = maxE - wd.e0, rangeN = maxN - wd.n0;
+
+      for (var i = 0; i < arrowStates.length; i++) {
+        var a = arrowStates[i];
+        a.age++;
+
+        if (a.age > a.maxAge || a.x < wd.e0 || a.x > maxE || a.y < wd.n0 || a.y > maxN) {
+          // 全区域随机重生，保证始终全局覆盖
+          a.x = wd.e0 + Math.random() * rangeE;
+          a.y = wd.n0 + Math.random() * rangeN;
+          a.age = 0;
+          a.maxAge = ARROW_MAX_AGE + Math.floor(Math.random() * 60);
+        }
+
+        var speed = getWindSpeedAt(a.x, a.y, wd);
+        if (speed < 0) { a.age = a.maxAge; continue; }
+
+        var dir = getWindDirAt(a.x, a.y, wd);
+        var move = speed * ARROW_SPEED_FACTOR;
+        a.x += dir.dx * move;
+        a.y += dir.dy * move;
+
+        // 检查是否进入建筑内部（足迹多边形）
+        var nearBlds = getNearbyBuildings(a.x, a.y, 10);
+        var hitBld = ptInAnyBldPoly(a.x, a.y, nearBlds);
+        if (hitBld) {
+          a.x = wd.e0 + Math.random() * rangeE;
+          a.y = wd.n0 + Math.random() * rangeN;
+          a.age = 0;
+          continue;
+        }
+
+        // 更新箭头可视化
+        var lifeRatio = Math.max(0, 1 - a.age / a.maxAge);
+        var ratio = wd.speed > 0 ? speed / wd.speed : 0;
+        var color = windToColor(speed, wd.speed * 2);
+
+        var ll = localToLonLat(a.x, a.y);
+        a.billboard.position = Cesium.Cartesian3.fromDegrees(ll.lon, ll.lat, 12);
+        a.billboard.color = color.withAlpha(0.7 * lifeRatio);
+        a.billboard.scale = (0.25 + 0.15 * Math.min(ratio, 2)) * (0.5 + 0.5 * lifeRatio);
+        a.billboard.rotation = -Math.atan2(dir.dx, dir.dy);
+        a.billboard.show = lifeRatio > 0.05;
+      }
+    }
+
+    viewer.scene.preRender.addEventListener(animateArrows);
+
+    function clearWindField() {
+      stopArrowAnimation();
+      windFieldEntities.forEach(function (e) { viewer.entities.remove(e); });
+      windFieldEntities = [];
+    }
+
+    document.getElementById('btnWind').addEventListener('click', function () {
+      if (windVisible) {
+        clearWindField();
+        windVisible = false;
+        this.textContent = '模拟风场';
+      } else {
+        if (!tilesetLoaded) { alert('请等待 3D 模型加载完成'); return; }
+        this.textContent = '加载中...';
+        this.disabled = true;
+        var btnWind = this;
+
+        function doWindSim() {
+          var wd = computeWindField();
+          currentWindSpeeds = sampleRoadWind(wd);
+
+          // 将风速写入路段动态属性
+          graphEdges.forEach(function (edge) {
+            edge._windSpeed = currentWindSpeeds[edge.id];
+            edge._windDensity = currentWindSpeeds[edge.id] / wd.speed;
+          });
+
+          var calmCount = 0, modCount = 0, gustCount = 0;
+          graphEdges.forEach(function (edge) {
+            var ws = currentWindSpeeds[edge.id];
+            var ratio = ws / wd.speed;
+            if (ratio < 0.5) calmCount++;
+            else if (ratio > 1.3) gustCount++;
+            else modCount++;
+          });
+          console.log('===== 路网风场 =====');
+          console.log('基准风速: ' + wd.speed.toFixed(2) + ' m/s | 总路段: ' + graphEdges.length);
+          console.log('统计: 静风(' + calmCount + ') 适中(' + modCount + ') 强风(' + gustCount + ')');
+          console.table(graphEdges.map(function (edge) {
+            var ws = currentWindSpeeds[edge.id];
+            var density = ws / wd.speed;
+            return {
+              路段: edge.id,
+              起点: edge.from,
+              终点: edge.to,
+              长度m: edge.length.toFixed(1),
+              风速ms: ws.toFixed(3),
+              风密度: density.toFixed(3),
+              等级: density < 0.5 ? '静风' : density > 1.3 ? '强风' : '适中'
+            };
+          }));
+          console.log('====================');
+
+          startArrowAnimation(wd);
+          windVisible = true;
+          btnWind.textContent = '停止风场';
+          btnWind.disabled = false;
+          document.getElementById('windStatus').textContent =
+            '流动箭头运行中：静风' + calmCount + '段 适中' + modCount + '段 强风' + gustCount + '段';
+        }
+
+        if (footprintsLoaded && buildingFootprints && buildingFootprints.length > 0) {
+          // 建筑已加载，检查地表要素
+          if (surfaceFeaturesLoaded) {
+            doWindSim();
+          } else {
+            loadSurfaceFeatures(function () { doWindSim(); });
+          }
+        } else {
+          loadBuildingFootprints(function () {
+            if (!buildingFootprints || buildingFootprints.length === 0) {
+              btnWind.textContent = '模拟风场';
+              btnWind.disabled = false;
+              document.getElementById('windStatus').textContent = '建筑足迹数据加载失败';
+              return;
+            }
+            loadSurfaceFeatures(function () { doWindSim(); });
+          });
+        }
+      }
+    });
+
+    // ========== 积水分析 ==========
+
+    var nodeHeights = null;       // {nodeId: height} 采样高度缓存
+    var currentFloodDepths = null; // {edgeId: depth} 当前积水深度
+    var floodVisible = false;
+    var floodThresholds = null; // [p25, p50, p75] 从50mm校准
+
+    // 采样路网节点的 3D Tiles 地面高度
+    async function sampleRoadHeights() {
+      document.getElementById('floodStatus').textContent = '正在采样地面高度...';
+
+      var positions = graphNodes.map(function (n) {
+        return new Cesium.Cartographic(
+          Cesium.Math.toRadians(n.lon),
+          Cesium.Math.toRadians(n.lat)
+        );
+      });
+
+      try {
+        var results = await viewer.scene.sampleHeightMostDetailed(positions);
+
+        nodeHeights = {};
+        var validCount = 0;
+        for (var i = 0; i < graphNodes.length; i++) {
+          var h = results[i] !== undefined ? results[i] : null;
+          if (h !== null && !isNaN(h) && h > -100) {
+            graphNodes[i]._groundHeight = h;
+            nodeHeights[graphNodes[i].id] = h;
+            validCount++;
+          }
+        }
+
+        console.log('[积水] 高度采样完成: ' + validCount + '/' + graphNodes.length + ' 个节点有有效高度');
+
+        // 如果采样失败（无 3D Tiles 地面数据），使用备用方法
+        if (validCount < graphNodes.length * 0.3) {
+          console.log('[积水] 采样点不足，使用建筑物高度差估算');
+          estimateHeightsFromBuildings();
+        }
+      } catch (e) {
+        console.warn('[积水] sampleHeight 失败，使用估算方法:', e);
+        estimateHeightsFromBuildings();
+      }
+    }
+
+    // 备用：基于建筑高度分布估算路面相对高程
+    function estimateHeightsFromBuildings() {
+      nodeHeights = {};
+      // 计算整个路网的中心点
+      var cx = 0, cy = 0;
+      graphNodes.forEach(function (nd) {
+        var lp = lonlatToLocal(nd.lon, nd.lat);
+        cx += lp.x; cy += lp.y;
+      });
+      cx /= graphNodes.length; cy /= graphNodes.length;
+
+      graphNodes.forEach(function (nd) {
+        var lp = lonlatToLocal(nd.lon, nd.lat);
+        var near = getNearbyBuildings(lp.x, lp.y, 80);
+
+        // 建筑因素：附近建筑越高越密 → 地面相对抬高（地基填高）
+        var buildElev = 0;
+        near.forEach(function (b) {
+          for (var p = 0; p < b.parts.length; p++) {
+            var d = Math.abs(distToPoly(lp.x, lp.y, b.parts[p]));
+            if (d < 40) buildElev += b.h * 0.02 / Math.max(d / 5, 0.5);
+          }
+        });
+
+        // 湖泊因素：靠近湖泊 → 低洼汇水区
+        var lakeDep = 0;
+        if (lakePolygons) {
+          lakePolygons.forEach(function (lake) {
+            var d = Math.sqrt((lp.x - lake.cx) * (lp.x - lake.cx) + (lp.y - lake.cy) * (lp.y - lake.cy));
+            if (d < lake.radius * 3) lakeDep += Math.max(0, (1 - d / (lake.radius * 3))) * 4;
+          });
+        }
+
+        // 树林因素：树林区域略低（土壤松软、易汇水）
+        var treeDep = 0;
+        if (treePolygons) {
+          treePolygons.forEach(function (poly) {
+            if (ptInPoly(lp.x, lp.y, poly)) treeDep = 1.5;
+          });
+        }
+
+        // 自然地形起伏：用多频率正弦模拟真实地形
+        var dx = lp.x - cx, dy = lp.y - cy;
+        var terrain = 0;
+        terrain += Math.sin(dx / 120 + 0.5) * Math.cos(dy / 100) * 2.5;
+        terrain += Math.sin(dx / 60 + dy / 80) * 1.2;
+        terrain += Math.cos(dx / 200 - 0.3) * Math.sin(dy / 180) * 1.8;
+        // 整体坡度：南低北高（排水方向向南）
+        terrain += dy / 600 * 3;
+
+        var h = terrain + buildElev - lakeDep - treeDep;
+        nd._groundHeight = h;
+        nodeHeights[nd.id] = h;
+      });
+
+      // 统计高度分布
+      var hMin = Infinity, hMax = -Infinity;
+      graphNodes.forEach(function (nd) {
+        if (nd._groundHeight < hMin) hMin = nd._groundHeight;
+        if (nd._groundHeight > hMax) hMax = nd._groundHeight;
+      });
+      console.log('[积水] 估算高度: min=' + hMin.toFixed(2) + 'm, max=' + hMax.toFixed(2) + 'm, range=' + (hMax - hMin).toFixed(2) + 'm');
+    }
+
+    // 积水计算：基于节点高程 + 降雨量
+    function computeFlooding(rainfallMm) {
+      if (!nodeHeights) return null;
+
+      // 方法：局部汇水分析
+      // 对每个节点，计算它相对于周围节点的低洼程度
+      // 水会在局部低洼处积聚
+
+      // Step 1: 计算每个节点到相邻节点的高度差
+      var nodeFloodRisk = {};
+      graphNodes.forEach(function (nd) {
+        if (nd._groundHeight === undefined) { nodeFloodRisk[nd.id] = 0; return; }
+        var h = nd._groundHeight;
+        // 找所有相连边的对端节点
+        var neighbors = [];
+        nd.connectedEdges.forEach(function (eid) {
+          var edge = edgeMap[eid];
+          if (!edge) return;
+          var otherId = edge.from === nd.id ? edge.to : edge.from;
+          var other = nodeMap[otherId];
+          if (other && other._groundHeight !== undefined) neighbors.push(other);
+        });
+        if (neighbors.length === 0) { nodeFloodRisk[nd.id] = 0; return; }
+
+        // 该节点比邻居低多少 → 积水风险
+        var higherCount = 0;
+        var totalDiff = 0;
+        neighbors.forEach(function (nb) {
+          var diff = nb._groundHeight - h;
+          if (diff > 0) { higherCount++; totalDiff += diff; }
+        });
+        // 四面都被围住 → 高风险；一面有排水口 → 低风险
+        var trappedRatio = higherCount / neighbors.length;
+        var avgDiff = higherCount > 0 ? totalDiff / higherCount : 0;
+        nodeFloodRisk[nd.id] = trappedRatio * avgDiff;
+      });
+
+      // Step 2: 全局水面 + 局部汇水叠加
+      var hMin = Infinity;
+      graphNodes.forEach(function (nd) {
+        if (nd._groundHeight !== undefined && nd._groundHeight < hMin) hMin = nd._groundHeight;
+      });
+
+      // 全局水面（mm 转 m，放大因子让效果可见）
+      var globalWaterLevel = hMin + rainfallMm / 1000 * 3;
+
+      var floodDepths = {};
+      var maxDepth = 0;
+
+      graphEdges.forEach(function (edge) {
+        var fromH = nodeHeights[edge.from];
+        var toH = nodeHeights[edge.to];
+        if (fromH === undefined || toH === undefined) { floodDepths[edge.id] = 0; return; }
+
+        var edgeMinH = Math.min(fromH, toH);
+
+        // 局部汇水深度：两个端点中较低的汇水风险
+        var localFlood = Math.max(nodeFloodRisk[edge.from] || 0, nodeFloodRisk[edge.to] || 0);
+
+        // 综合积水深度 = 全局水面淹没 + 局部汇水
+        var globalDepth = Math.max(0, globalWaterLevel - edgeMinH);
+        var rainfallFactor = rainfallMm / 100;
+        var depth = globalDepth + localFlood * rainfallFactor;
+
+        // 降雨量越大，低洼路段积水越严重（非线性增长）
+        if (depth > 0) depth *= (1 + Math.log(1 + rainfallMm / 50));
+
+        floodDepths[edge.id] = depth;
+        if (depth > maxDepth) maxDepth = depth;
+      });
+
+      // 写入边属性
+      graphEdges.forEach(function (edge) {
+        edge._floodDepth = floodDepths[edge.id];
+        edge._floodRatio = maxDepth > 0 ? floodDepths[edge.id] / maxDepth : 0;
+      });
+
+      currentFloodDepths = floodDepths;
+
+      // 首次校准：用 50mm 降雨时的四分位数作为固定阈值
+      if (!floodThresholds) {
+        var sorted = [];
+        graphEdges.forEach(function (edge) { sorted.push(floodDepths[edge.id]); });
+        sorted.sort(function (a, b) { return a - b; });
+        var n = sorted.length;
+        floodThresholds = [
+          sorted[Math.floor(n * 0.25)],  // P25: 干燥/轻微 分界
+          sorted[Math.floor(n * 0.50)],  // P50: 轻微/中度 分界
+          sorted[Math.floor(n * 0.75)]   // P75: 中度/严重 分界
+        ];
+        // 保证阈值不全为 0
+        if (floodThresholds[2] < 1e-6) {
+          floodThresholds = [0.0002, 0.017, 0.047]; // 回退默认值
+        }
+        console.log('[积水] 校准阈值(50mm): P25=' + floodThresholds[0].toFixed(4) +
+          ', P50=' + floodThresholds[1].toFixed(4) + ', P75=' + floodThresholds[2].toFixed(4));
+      }
+
+      // 用阈值统计
+      var t = floodThresholds;
+      var dryCount = 0, lightCount = 0, midCount = 0, heavyCount = 0;
+      graphEdges.forEach(function (edge) {
+        var d = floodDepths[edge.id];
+        if (d < t[0]) dryCount++;
+        else if (d < t[1]) lightCount++;
+        else if (d < t[2]) midCount++;
+        else heavyCount++;
+      });
+
+      console.log('===== 积水分析 =====');
+      console.log('降雨量: ' + rainfallMm + 'mm, 阈值: [' + t[0].toFixed(4) + ', ' + t[1].toFixed(4) + ', ' + t[2].toFixed(4) + ']');
+      console.log('统计: 干燥(' + dryCount + ') 轻微(' + lightCount + ') 中度(' + midCount + ') 严重(' + heavyCount + ')');
+      console.table(graphEdges.map(function (edge) {
+        var d = floodDepths[edge.id];
+        return { 边ID: edge.id, 积水深度: d.toFixed(4), 等级: d < t[0] ? '干燥' : d < t[1] ? '轻微' : d < t[2] ? '中度' : '严重' };
+      }));
+      console.log('====================');
+
+      return { depths: floodDepths, maxDepth: maxDepth, waterLevel: globalWaterLevel };
+    }
+
+    // 积水深度→颜色（使用校准阈值）
+    function floodDepthToColor(depth) {
+      var t = floodThresholds || [0.0002, 0.017, 0.047];
+      if (depth < t[0]) {
+        return new Cesium.Color(0.7, 0.65, 0.3, 0.6); // 干燥：暗黄
+      } else if (depth < t[1]) {
+        return new Cesium.Color(0.39, 0.71, 1.0, 0.85); // 轻微：浅蓝
+      } else if (depth < t[2]) {
+        return new Cesium.Color(0.2, 0.51, 1.0, 0.9); // 中度：中蓝
+      } else {
+        return new Cesium.Color(0.08, 0.24, 0.8, 0.95); // 严重：深蓝
+      }
+    }
+
+    // 更新路网边积水可视化
+    function updateFloodColors(depths) {
+      var t = floodThresholds || [0.0002, 0.017, 0.047];
+      graphEdges.forEach(function (edge) {
+        var entity = edgeEntities[edge.id];
+        if (!entity) return;
+        var depth = depths[edge.id] || 0;
+        var color = floodDepthToColor(depth);
+        var width;
+        if (depth < t[0]) width = 4;
+        else if (depth < t[1]) width = 5;
+        else if (depth < t[2]) width = 6;
+        else width = 7;
+
+        entity.polyline.material = new Cesium.ColorMaterialProperty(color);
+        entity.polyline.width = width;
+      });
+    }
+
+    // 降雨量滑块实时更新
+    document.getElementById('rainfallSlider').addEventListener('input', function () {
+      document.getElementById('rainfallDisplay').textContent = this.value + 'mm';
+      if (floodVisible && nodeHeights) {
+        var rainfall = parseInt(this.value);
+        var result = computeFlooding(rainfall);
+        if (result) updateFloodColors(currentFloodDepths);
+        var t = floodThresholds || [0.0002, 0.017, 0.047];
+        var heavy = graphEdges.filter(function(e){ return e._floodDepth >= t[2]; }).length;
+        var mid = graphEdges.filter(function(e){ return e._floodDepth >= t[1] && e._floodDepth < t[2]; }).length;
+        var light = graphEdges.filter(function(e){ return e._floodDepth >= t[0] && e._floodDepth < t[1]; }).length;
+        document.getElementById('floodStatus').textContent =
+          '降雨' + rainfall + 'mm: 轻微' + light + '段 中度' + mid + '段 严重' + heavy + '段';
+      }
+    });
+
+    document.getElementById('btnFlood').addEventListener('click', async function () {
+      if (!tilesetLoaded) { alert('请等待 3D 模型加载完成'); return; }
+
+      this.disabled = true;
+      this.textContent = '采样中...';
+
+      if (!nodeHeights) {
+        await sampleRoadHeights();
+      }
+
+      var rainfall = parseInt(document.getElementById('rainfallSlider').value);
+      var result = computeFlooding(rainfall);
+
+      if (result) {
+        floodVisible = true;
+        document.getElementById('floodLegend').style.display = 'block';
+        updateFloodColors(currentFloodDepths);
+
+        var t = floodThresholds || [0.0002, 0.017, 0.047];
+        var heavy = graphEdges.filter(function(e){ return e._floodDepth >= t[2]; }).length;
+        var mid = graphEdges.filter(function(e){ return e._floodDepth >= t[1] && e._floodDepth < t[2]; }).length;
+        var light = graphEdges.filter(function(e){ return e._floodDepth >= t[0] && e._floodDepth < t[1]; }).length;
+
+        document.getElementById('floodStatus').textContent =
+          '降雨' + rainfall + 'mm: 轻微' + light + '段 中度' + mid + '段 严重' + heavy + '段';
+        this.textContent = '更新积水分析';
+      }
+
+      this.disabled = false;
+    });
+
+    // ========== 顶部导航 Tab 切换 ==========
+    function activateTab(tab) {
+      var tabs = document.querySelectorAll('.nav-tab');
+      tabs.forEach(function(t) { t.classList.remove('active'); });
+      event.target.classList.add('active');
+
+      var analysisPanel = document.getElementById('analysisPanel');
+      var navSection = document.getElementById('navSection');
+      if (tab === 'shadow') {
+        analysisPanel.style.display = '';
+        navSection.style.display = 'none';
+      } else if (tab === 'nav') {
+        analysisPanel.style.display = 'none';
+        navSection.style.display = '';
+      }
+    }
+
+    // ========== 底部分析面板切换 ==========
+    function switchAnalysis(panel, btn) {
+      // 切换按钮状态
+      document.querySelectorAll('.analysis-toggle').forEach(function(b) { b.classList.remove('active'); });
+      btn.classList.add('active');
+      // 切换面板
+      document.querySelectorAll('.analysis-panel').forEach(function(p) { p.classList.remove('active'); });
+      var target = document.getElementById(panel + 'Panel');
+      if (target) target.classList.add('active');
+    }
+
+    // ========== ECharts 天气预报趋势图 ==========
+    var forecastChartInstance = null;
+
+    function initForecastChart() {
+      var dom = document.getElementById('forecastChart');
+      if (!dom || typeof echarts === 'undefined') return;
+      forecastChartInstance = echarts.init(dom, null, { renderer: 'canvas' });
+      updateForecastChart();
+    }
+
+    function updateForecastChart() {
+      if (!forecastChartInstance || !forecastData || !forecastData.casts) return;
+      var casts = forecastData.casts;
+      var dates = casts.map(function(c) { return c.date.substring(5); });
+      var dayTemps = casts.map(function(c) { return parseInt(c.daytemp); });
+      var nightTemps = casts.map(function(c) { return parseInt(c.nighttemp); });
+
+      forecastChartInstance.setOption({
+        grid: { top: 20, right: 12, bottom: 24, left: 32 },
+        tooltip: {
+          trigger: 'axis',
+          backgroundColor: 'rgba(15,23,42,0.85)',
+          borderColor: 'rgba(125,211,252,0.3)',
+          textStyle: { color: '#e2e8f0', fontSize: 10, fontFamily: 'Microsoft YaHei' },
+          axisPointer: { lineStyle: { color: 'rgba(125,211,252,0.2)' } }
+        },
+        legend: {
+          show: true, top: 0, right: 0,
+          textStyle: { color: '#94a3b8', fontSize: 9 },
+          itemWidth: 16, itemHeight: 2,
+          data: ['白天', '夜间']
+        },
+        xAxis: {
+          type: 'category', data: dates, boundaryGap: false,
+          axisLine: { lineStyle: { color: 'rgba(125,211,252,0.15)' } },
+          axisLabel: { color: '#94a3b8', fontSize: 9 },
+          axisTick: { show: false }
+        },
+        yAxis: {
+          type: 'value',
+          axisLine: { show: false },
+          axisTick: { show: false },
+          splitLine: { lineStyle: { color: 'rgba(125,211,252,0.08)' } },
+          axisLabel: { color: '#64748b', fontSize: 9, formatter: '{value}°' }
+        },
+        series: [
+          {
+            name: '白天', type: 'line', smooth: true,
+            data: dayTemps,
+            lineStyle: { color: '#38bdf8', width: 2, shadowColor: 'rgba(56,189,248,0.4)', shadowBlur: 6 },
+            itemStyle: { color: '#38bdf8' },
+            areaStyle: {
+              color: {
+                type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
+                colorStops: [
+                  { offset: 0, color: 'rgba(56,189,248,0.25)' },
+                  { offset: 1, color: 'rgba(56,189,248,0.02)' }
+                ]
+              }
+            },
+            symbol: 'circle', symbolSize: 5
+          },
+          {
+            name: '夜间', type: 'line', smooth: true,
+            data: nightTemps,
+            lineStyle: { color: '#a78bfa', width: 2, shadowColor: 'rgba(167,139,250,0.4)', shadowBlur: 6 },
+            itemStyle: { color: '#a78bfa' },
+            areaStyle: {
+              color: {
+                type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
+                colorStops: [
+                  { offset: 0, color: 'rgba(167,139,250,0.25)' },
+                  { offset: 1, color: 'rgba(167,139,250,0.02)' }
+                ]
+              }
+            },
+            symbol: 'circle', symbolSize: 5
+          }
+        ]
+      });
+    }
+
+    // ========== 天气图标映射 ==========
+    function weatherToIcon(weather) {
+      if (!weather) return '&#9728;&#65039;';
+      if (weather.indexOf('晴') >= 0) return '&#9728;&#65039;';
+      if (weather.indexOf('云') >= 0 || weather.indexOf('阴') >= 0) return '&#9729;&#65039;';
+      if (weather.indexOf('雨') >= 0 && weather.indexOf('小') >= 0) return '&#127782;&#65039;';
+      if (weather.indexOf('雨') >= 0) return '&#127783;&#65039;';
+      if (weather.indexOf('雪') >= 0) return '&#127784;&#65039;';
+      if (weather.indexOf('雷') >= 0) return '&#9889;';
+      if (weather.indexOf('雾') >= 0 || weather.indexOf('霾') >= 0) return '&#127787;&#65039;';
+      return '&#9728;&#65039;';
+    }
+
+    // ========== 适配深色主题：覆盖原始天气显示 ==========
+    var _origFetchWeather = fetchWeather;
+    fetchWeather = function() {
+      fetch('https://restapi.amap.com/v3/weather/weatherInfo?key=' + AMAP_KEY + '&city=420100&extensions=base')
+        .then(function(r) { return r.json(); })
+        .then(function(res) {
+          if (res.status !== '1' || !res.lives || res.lives.length === 0) {
+            document.getElementById('weatherLoading').textContent = '天气数据获取失败';
+            return;
+          }
+          var d = res.lives[0];
+          document.getElementById('wIcon').innerHTML = weatherToIcon(d.weather);
+          document.getElementById('wTemp').innerHTML = d.temperature + '<sup>℃</sup>';
+          document.getElementById('wWeather').textContent = d.weather;
+          document.getElementById('wWind').textContent = d.winddirection + '风';
+          document.getElementById('wPower').textContent = d.windpower + '级';
+          document.getElementById('wHumidity').textContent = d.humidity + '%';
+          document.getElementById('weatherTime').textContent = d.reporttime;
+          document.getElementById('weatherLoading').style.display = 'none';
+          document.getElementById('weatherContent').style.display = 'block';
+        })
+        .catch(function(e) {
+          console.warn('天气获取失败:', e);
+          document.getElementById('weatherLoading').textContent = '天气数据获取失败';
+        });
+    };
+
+    // 适配预报选择变化的颜色
+    document.getElementById('forecastSelect').addEventListener('change', function() {
+      var info = document.getElementById('forecastInfo');
+      if (this.value === 'live') { info.textContent = ''; return; }
+      var parts = this.value.split('|');
+      var date = parts[0], period = parts[1];
+      if (!forecastData) return;
+      var cast = null;
+      for (var i = 0; i < forecastData.casts.length; i++) {
+        if (forecastData.casts[i].date === date) { cast = forecastData.casts[i]; break; }
+      }
+      if (!cast) return;
+      var isDay = period === 'day';
+      var weather = isDay ? cast.dayweather : cast.nightweather;
+      var wind = isDay ? cast.daywind : cast.nightwind;
+      var power = isDay ? cast.daypower : cast.nightpower;
+      var temp = isDay ? cast.daytemp : cast.nighttemp;
+      var level = parseInt(power) || 3;
+      var speed = BEAUFORT_MPS[Math.min(level, 8)];
+      info.textContent = wind + '风' + power + ' → ' + speed.toFixed(1) + 'm/s, ' + weather + ' ' + temp + '℃';
+      info.style.color = '#7dd3fc';
+    });
+
+    // ========== 启动 ==========
+    addRoadNetwork();
+
+    // 延迟初始化 ECharts（等待 DOM 渲染）
+    setTimeout(function() {
+      initForecastChart();
+      // 天气预报数据加载后更新图表
+      var origFetchFc = fetchForecast;
+      fetchForecast = function() {
+        fetch('https://restapi.amap.com/v3/weather/weatherInfo?key=' + AMAP_KEY + '&city=420100&extensions=all')
+          .then(function(r) { return r.json(); })
+          .then(function(res) {
+            if (res.status !== '1' || !res.forecasts || res.forecasts.length === 0) return;
+            forecastData = res.forecasts[0];
+            populateForecastSelect();
+            updateForecastChart();
+          })
+          .catch(function(e) { console.warn('[天气预报] 获取失败:', e); });
+      };
+      fetchForecast();
+    }, 1500);
+
+    // 窗口 resize 时重绘 ECharts
+    window.addEventListener('resize', function() {
+      if (forecastChartInstance) forecastChartInstance.resize();
+    });
+
+    // ========== 二维路网小地图 ==========
+    (function () {
+      var canvas = document.getElementById('minimapCanvas');
+      if (!canvas) return;
+      var ctx = canvas.getContext('2d');
+      var SIZE = 256;
+      var dpr = window.devicePixelRatio || 1;
+      canvas.width = SIZE * dpr;
+      canvas.height = SIZE * dpr;
+      ctx.scale(dpr, dpr);
+
+      // 路网经纬度范围（保持正方形）
+      var minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
+      graphNodes.forEach(function (n) {
+        if (n.lon < minLon) minLon = n.lon;
+        if (n.lon > maxLon) maxLon = n.lon;
+        if (n.lat < minLat) minLat = n.lat;
+        if (n.lat > maxLat) maxLat = n.lat;
+      });
+      var pad = 0.0004;
+      minLon -= pad; maxLon += pad; minLat -= pad; maxLat += pad;
+      var lonR = maxLon - minLon, latR = maxLat - minLat;
+      if (lonR > latR) { var m = (minLat + maxLat) / 2; minLat = m - lonR / 2; maxLat = m + lonR / 2; }
+      else { var m = (minLon + maxLon) / 2; minLon = m - latR / 2; maxLon = m + latR / 2; }
+
+      function toXY(lon, lat) {
+        return {
+          x: (lon - minLon) / (maxLon - minLon) * SIZE,
+          y: (1 - (lat - minLat) / (maxLat - minLat)) * SIZE
+        };
+      }
+
+      // 颜色辅助：与 Cesium 设色一致
+      function shadowCSS(ratio) {
+        var r, g, b;
+        if (ratio < 0.5) { var t = ratio / 0.5; r = 255; g = Math.round(68 + t * 147); b = Math.round(68 - t * 68); }
+        else { var t = (ratio - 0.5) / 0.5; r = Math.round(255 - t * 221); g = Math.round(215 - t * 45); b = Math.round(0 + t * 34); }
+        return 'rgba(' + r + ',' + g + ',' + b + ',0.9)';
+      }
+      function floodCSS(depth) {
+        var t = floodThresholds || [0.0002, 0.017, 0.047];
+        if (depth < t[0]) return 'rgba(179,166,77,0.75)';
+        if (depth < t[1]) return 'rgba(100,181,255,0.85)';
+        if (depth < t[2]) return 'rgba(51,130,255,0.9)';
+        return 'rgba(20,61,202,0.95)';
+      }
+
+      function edgeColor(edge) {
+        if (currentFloodDepths && floodVisible) return floodCSS(currentFloodDepths[edge.id] || 0);
+        if (currentShadowRatios) return shadowCSS(currentShadowRatios[edge.id] || 0);
+        return 'rgba(255,255,255,0.5)';
+      }
+
+      function draw() {
+        ctx.clearRect(0, 0, SIZE, SIZE);
+
+        // 半透明底色
+        ctx.fillStyle = 'rgba(6,12,28,0.35)';
+        ctx.fillRect(0, 0, SIZE, SIZE);
+
+        // 画路网边
+        graphEdges.forEach(function (edge) {
+          ctx.beginPath();
+          ctx.strokeStyle = edgeColor(edge);
+          ctx.lineWidth = 2.2;
+          var cs = edge.coordinates;
+          for (var i = 0; i < cs.length; i++) {
+            var p = toXY(cs[i][0], cs[i][1]);
+            i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y);
+          }
+          ctx.stroke();
+        });
+
+        // 画节点
+        var nc = (currentShadowRatios || (currentFloodDepths && floodVisible)) ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.4)';
+        graphNodes.forEach(function (n) {
+          var p = toXY(n.lon, n.lat);
+          ctx.beginPath(); ctx.arc(p.x, p.y, 2.5, 0, Math.PI * 2);
+          ctx.fillStyle = nc; ctx.fill();
+        });
+
+        // 画视角中心点（当前位置）
+        try {
+          var cx = viewer.canvas.clientWidth / 2, cy = viewer.canvas.clientHeight / 2;
+          var picked = viewer.camera.pickEllipsoid(new Cesium.Cartesian2(cx, cy), viewer.scene.globe.ellipsoid);
+          if (picked) {
+            var carto = Cesium.Cartographic.fromCartesian(picked);
+            var cp = toXY(Cesium.Math.toDegrees(carto.longitude), Cesium.Math.toDegrees(carto.latitude));
+
+            // 外圈脉冲
+            ctx.beginPath(); ctx.arc(cp.x, cp.y, 8, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(125,211,252,0.15)'; ctx.fill();
+
+            // 内点
+            ctx.beginPath(); ctx.arc(cp.x, cp.y, 4, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(125,211,252,0.85)'; ctx.fill();
+            ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 1; ctx.stroke();
+          }
+        } catch (e) { /* ignore */ }
+      }
+
+      setInterval(draw, 600);
+      setTimeout(draw, 800);
+    })();
+  </script>
+</body>
+
+</html>

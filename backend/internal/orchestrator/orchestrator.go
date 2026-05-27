@@ -3,7 +3,9 @@ package orchestrator
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,6 +13,8 @@ import (
 	"github.com/super-individual/backend/internal/llm"
 	"github.com/super-individual/backend/internal/model"
 	"github.com/super-individual/backend/internal/pipeline"
+	"github.com/super-individual/backend/internal/sandbox"
+	"github.com/super-individual/backend/internal/wsmanager"
 	"github.com/super-individual/backend/internal/skill"
 	"github.com/super-individual/backend/internal/workspace"
 )
@@ -26,14 +30,20 @@ type PipelineEvent struct {
 
 // Orchestrator manages pipeline execution lifecycle.
 type Orchestrator struct {
-	store   *pipeline.PipelineStore
-	llm     *llm.Client
-	ws      *workspace.Workspace
-	cfg     *config.Config
-	stages  map[string]pipeline.Stage
-	skills  *skill.Registry
-	mu      sync.RWMutex
-	running map[string]context.CancelFunc
+	store      *pipeline.PipelineStore
+	llm        *llm.Client
+	ws         *workspace.Workspace
+	cfg        *config.Config
+	stages     map[string]pipeline.Stage
+	skills     *skill.Registry
+	sandboxMgr *sandbox.Manager
+	wsMgr      *wsmanager.Manager
+	mu         sync.RWMutex
+	running    map[string]context.CancelFunc
+
+	// Event subscription system for SSE streaming
+	subMu sync.RWMutex
+	subs  map[string]map[chan PipelineEvent]struct{}
 
 	// OnEvent is called when a pipeline event occurs. Wire this to a WebSocket
 	// hub or any other event consumer.
@@ -41,14 +51,17 @@ type Orchestrator struct {
 }
 
 // New creates a new Orchestrator with all dependencies.
-func New(store *pipeline.PipelineStore, llmClient *llm.Client, ws *workspace.Workspace, cfg *config.Config) *Orchestrator {
+func New(store *pipeline.PipelineStore, llmClient *llm.Client, ws *workspace.Workspace, cfg *config.Config, sandboxMgr *sandbox.Manager, wsMgr *wsmanager.Manager) *Orchestrator {
 	o := &Orchestrator{
-		store:   store,
-		llm:     llmClient,
-		ws:      ws,
-		cfg:     cfg,
-		stages:  make(map[string]pipeline.Stage),
-		running: make(map[string]context.CancelFunc),
+		store:      store,
+		llm:        llmClient,
+		ws:         ws,
+		cfg:        cfg,
+		sandboxMgr: sandboxMgr,
+		wsMgr:      wsMgr,
+		stages:     make(map[string]pipeline.Stage),
+		running:    make(map[string]context.CancelFunc),
+		subs:       make(map[string]map[chan PipelineEvent]struct{}),
 	}
 
 	// Load skills from YAML files
@@ -74,6 +87,7 @@ func (o *Orchestrator) registerStages() {
 		}
 	}
 
+	o.stages["coordinate"] = pipeline.NewCoordinateStage(o.llm, o.ws, o.cfg)
 	o.stages["clarify"] = pipeline.NewClarifyStage(o.llm, o.ws, o.cfg, clarifySkill)
 	o.stages["design"] = pipeline.NewDesignStage(o.llm, o.ws, o.cfg)
 	o.stages["plan"] = pipeline.NewPlanStage(o.llm, o.ws, o.cfg)
@@ -86,19 +100,80 @@ func (o *Orchestrator) registerStages() {
 	o.stages["knowledge"] = pipeline.NewKnowledgeStage(o.llm, o.ws, o.cfg)
 }
 
-// emit sends an event to the configured consumer.
+// emit sends an event to the configured consumer and all subscribers.
 func (o *Orchestrator) emit(event PipelineEvent) {
 	if o.OnEvent != nil {
+		log.Printf("[Orchestrator] Emitting event: type=%s, pipeline=%s, stage=%s",
+			event.Type, event.PipelineID, event.Stage)
 		o.OnEvent(event)
+	} else {
+		log.Printf("[Orchestrator] WARNING: No event handler configured")
 	}
+
+	// Forward to SSE subscribers
+	o.subMu.RLock()
+	if subs, ok := o.subs[event.PipelineID]; ok {
+		for ch := range subs {
+			select {
+			case ch <- event:
+			default:
+				// Drop if subscriber is slow
+			}
+		}
+	}
+	o.subMu.RUnlock()
+}
+
+// Subscribe returns a channel that receives events for a specific pipeline.
+func (o *Orchestrator) Subscribe(pipelineID string) chan PipelineEvent {
+	ch := make(chan PipelineEvent, 64)
+	o.subMu.Lock()
+	if o.subs[pipelineID] == nil {
+		o.subs[pipelineID] = map[chan PipelineEvent]struct{}{}
+	}
+	o.subs[pipelineID][ch] = struct{}{}
+	o.subMu.Unlock()
+	return ch
+}
+
+// Unsubscribe removes and closes a subscriber channel.
+func (o *Orchestrator) Unsubscribe(pipelineID string, ch chan PipelineEvent) {
+	o.subMu.Lock()
+	if subs, ok := o.subs[pipelineID]; ok {
+		delete(subs, ch)
+		if len(subs) == 0 {
+			delete(o.subs, pipelineID)
+		}
+	}
+	o.subMu.Unlock()
+	close(ch)
 }
 
 // Start creates and runs a new pipeline.
-func (o *Orchestrator) Start(ctx context.Context, input string) (*pipeline.PipelineState, error) {
-	state := pipeline.NewPipelineState(input)
+func (o *Orchestrator) Start(ctx context.Context, input string, workspaceID string) (*pipeline.PipelineState, error) {
+	state := pipeline.NewPipelineState(input, workspaceID)
 	state.Status = pipeline.StatusRunning
 	if err := o.store.Save(state); err != nil {
 		return nil, fmt.Errorf("failed to save initial state: %w", err)
+	}
+
+	// Create sandbox for this pipeline
+	if o.sandboxMgr != nil {
+		if workspaceID != "" && o.wsMgr != nil {
+			if ws := o.wsMgr.Get(workspaceID); ws != nil {
+				if _, err := o.sandboxMgr.CreateFrom(state.ID, ws.Path); err != nil {
+					return nil, fmt.Errorf("failed to create sandbox from workspace: %w", err)
+				}
+			} else {
+				if _, err := o.sandboxMgr.Create(state.ID); err != nil {
+					return nil, fmt.Errorf("failed to create sandbox: %w", err)
+				}
+			}
+		} else {
+			if _, err := o.sandboxMgr.Create(state.ID); err != nil {
+				return nil, fmt.Errorf("failed to create sandbox: %w", err)
+			}
+		}
 	}
 
 	o.emit(PipelineEvent{
@@ -108,7 +183,8 @@ func (o *Orchestrator) Start(ctx context.Context, input string) (*pipeline.Pipel
 		Timestamp:  time.Now(),
 	})
 
-	pipelineCtx, cancel := context.WithCancel(ctx)
+	// Use background context for pipeline, not HTTP request context
+	pipelineCtx, cancel := context.WithCancel(context.Background())
 	o.mu.Lock()
 	o.running[state.ID] = cancel
 	o.mu.Unlock()
@@ -134,7 +210,8 @@ func (o *Orchestrator) Resume(ctx context.Context, pipelineID string) error {
 		return fmt.Errorf("failed to save state: %w", err)
 	}
 
-	pipelineCtx, cancel := context.WithCancel(ctx)
+	// Use background context for pipeline, not HTTP request context
+	pipelineCtx, cancel := context.WithCancel(context.Background())
 	o.mu.Lock()
 	o.running[state.ID] = cancel
 	o.mu.Unlock()
@@ -164,6 +241,25 @@ func (o *Orchestrator) GetStatus(pipelineID string) (*pipeline.PipelineState, er
 // List returns all pipeline states.
 func (o *Orchestrator) List() ([]*pipeline.PipelineState, error) {
 	return o.store.List()
+}
+
+// ListByWorkspace returns pipeline states filtered by workspace.
+func (o *Orchestrator) ListByWorkspace(workspaceID string) ([]*pipeline.PipelineState, error) {
+	all, err := o.store.List()
+	if err != nil {
+		return nil, err
+	}
+	var result []*pipeline.PipelineState
+	_ = result // avoid unused if empty
+	for _, s := range all {
+		if s.WorkspaceID == workspaceID {
+			result = append(result, s)
+		}
+	}
+	if result == nil {
+		result = make([]*pipeline.PipelineState, 0)
+	}
+	return result, nil
 }
 
 // ListAsModel converts all pipeline states to the model.Pipeline format
@@ -200,6 +296,7 @@ func stateToModel(s *pipeline.PipelineState) *model.Pipeline {
 		Input:        s.Input,
 		HumanInputs:  s.HumanInputs,
 		Error:        s.Error,
+		WorkspaceID:  s.WorkspaceID,
 		CreatedAt:    s.CreatedAt,
 		UpdatedAt:    s.UpdatedAt,
 		StageOutputs: make(map[string]*model.StageOutput),
@@ -264,11 +361,51 @@ func (o *Orchestrator) Abort(pipelineID string) error {
 	return o.store.Save(state)
 }
 
-// Delete removes a pipeline from the store.
+// Delete removes a pipeline from the store and cleans up its sandbox.
 func (o *Orchestrator) Delete(pipelineID string) error {
 	// Try to abort first (ignore error if not running).
 	_ = o.Abort(pipelineID)
+	// Clean up sandbox
+	if o.sandboxMgr != nil {
+		_ = o.sandboxMgr.Remove(pipelineID)
+	}
 	return o.store.Delete(pipelineID)
+}
+
+// GetWorkspacePath returns the filesystem path of a pipeline's sandbox.
+func (o *Orchestrator) GetWorkspacePath(pipelineID string) (string, error) {
+	if o.sandboxMgr == nil {
+		return "", fmt.Errorf("sandbox not available")
+	}
+	ws, err := o.sandboxMgr.Get(pipelineID)
+	if err != nil {
+		return "", fmt.Errorf("sandbox not found: %w", err)
+	}
+	return ws.Root(), nil
+}
+
+// ListWorkspaceFiles returns the file tree for a pipeline's sandbox.
+func (o *Orchestrator) ListWorkspaceFiles(pipelineID string) ([]workspace.FileInfo, error) {
+	if o.sandboxMgr == nil {
+		return nil, fmt.Errorf("sandbox not available")
+	}
+	ws, err := o.sandboxMgr.Get(pipelineID)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox not found: %w", err)
+	}
+	return ws.ListFiles()
+}
+
+// ReadWorkspaceFile returns the content of a file in a pipeline's sandbox.
+func (o *Orchestrator) ReadWorkspaceFile(pipelineID, relPath string) (*workspace.ReadResult, error) {
+	if o.sandboxMgr == nil {
+		return nil, fmt.Errorf("sandbox not available")
+	}
+	ws, err := o.sandboxMgr.Get(pipelineID)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox not found: %w", err)
+	}
+	return ws.ReadFile(relPath)
 }
 
 // run executes the pipeline stages in order.
@@ -315,13 +452,43 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 			return
 		}
 
-		// Build stage input from previous outputs + human inputs.
-		stageInput := &pipeline.StageInput{
-			UserInput:   state.Input,
-			StageData:   buildStageData(state.StageOutputs),
-			WorkingDir:  o.workingDir(),
-			HumanInputs: state.HumanInputs,
+		// Resolve pipeline-specific workspace from sandbox.
+		var pipelineWS *workspace.Workspace
+		if o.sandboxMgr != nil {
+			if ws, err := o.sandboxMgr.Get(state.ID); err == nil {
+				pipelineWS = ws
+			}
 		}
+		if pipelineWS == nil {
+			pipelineWS = o.ws
+		}
+
+			// Build workspace context for coordination
+			workspaceContext := ""
+			if state.WorkspaceID != "" && stageName == "coordinate" {
+				workspaceContext = o.buildWorkspaceContext(state.WorkspaceID, state.ID)
+			}
+
+			// StreamCallback emits stage_stream events for SSE streaming
+			streamCb := func(chunk string) {
+				o.emit(PipelineEvent{
+					Type:       "stage_stream",
+					PipelineID: state.ID,
+					Stage:      stageName,
+					Data:       map[string]string{"chunk": chunk},
+					Timestamp:  time.Now(),
+				})
+			}
+
+			stageInput := &pipeline.StageInput{
+				UserInput:         state.Input,
+				StageData:         buildStageData(state.StageOutputs),
+				WorkingDir:        o.workingDirForPipeline(state.ID),
+				HumanInputs:       state.HumanInputs,
+				Workspace:         pipelineWS,
+				WorkspaceContext:  workspaceContext,
+				StreamCallback:    streamCb,
+			}
 
 		// Emit stage_start event.
 		state.CurrentStage = stageName
@@ -448,29 +615,32 @@ func (o *Orchestrator) failPipeline(state *pipeline.PipelineState, errMsg string
 	})
 }
 
-// buildStageData converts stage outputs to a flat map for stage input.
+// buildStageData flattens all stage outputs into a single map.
+// Each stage's Data fields are merged at the top level so downstream
+// stages can read "user_story", "success_files", etc. directly.
 func buildStageData(outputs map[string]*pipeline.StageOutput) map[string]interface{} {
-	data := make(map[string]interface{}, len(outputs))
+	data := make(map[string]interface{})
 	for name, output := range outputs {
 		if output == nil {
 			continue
 		}
-		entry := map[string]interface{}{
-			"result":     output.Result,
-			"confidence": output.Confidence,
-		}
+		// Merge stage Data fields into top level
 		if output.Data != nil {
 			for k, v := range output.Data {
-				entry[k] = v
+				data[k] = v
 			}
 		}
+		// Preserve stage-level metadata under prefixed keys
+		data["_"+name+"_result"] = output.Result
 		if len(output.FilesModified) > 0 {
-			entry["files_modified"] = output.FilesModified
+			data["files_modified"] = output.FilesModified
 		}
 		if output.TestResults != nil {
-			entry["test_results"] = output.TestResults
+			data["test_results"] = output.TestResults
+			data["test_total"] = output.TestResults.Total
+			data["test_passed"] = output.TestResults.Passed
+			data["test_failed"] = output.TestResults.Failed
 		}
-		data[name] = entry
 	}
 	return data
 }
@@ -481,6 +651,17 @@ func (o *Orchestrator) workingDir() string {
 		return o.ws.RootPath()
 	}
 	return ""
+}
+
+// workingDirForPipeline returns the sandbox directory for a pipeline, or
+// falls back to the global workspace root.
+func (o *Orchestrator) workingDirForPipeline(pipelineID string) string {
+	if o.sandboxMgr != nil {
+		if ws, err := o.sandboxMgr.Get(pipelineID); err == nil {
+			return ws.RootPath()
+		}
+	}
+	return o.workingDir()
 }
 
 // Chat performs a simple LLM chat without pipeline involvement.
@@ -495,7 +676,7 @@ func (o *Orchestrator) Chat(ctx context.Context, message string) (string, error)
 
 // NewOrchestratorFromConfig is a convenience constructor that creates all
 // dependencies from config and returns a ready-to-use Orchestrator.
-func NewOrchestratorFromConfig(cfg *config.Config) (*Orchestrator, *pipeline.PipelineStore, error) {
+func NewOrchestratorFromConfig(cfg *config.Config) (*Orchestrator, *pipeline.PipelineStore, *wsmanager.Manager, error) {
 	// Create LLM client.
 	llmClient := llm.NewClient(
 		cfg.Model.APIKey,
@@ -514,11 +695,85 @@ func NewOrchestratorFromConfig(cfg *config.Config) (*Orchestrator, *pipeline.Pip
 	// Create pipeline store.
 	store, err := pipeline.NewPipelineStore(cfg.Storage.PipelineDir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create pipeline store: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to create pipeline store: %w", err)
+	}
+
+	// Create sandbox manager.
+	var sandboxMgr *sandbox.Manager
+	if cfg.Workspace.Root != "" && cfg.Storage.SandboxDir != "" {
+		if sm, err := sandbox.New(cfg.Workspace.Root, cfg.Storage.SandboxDir); err == nil {
+			sandboxMgr = sm
+		}
 	}
 
 	// Create orchestrator.
-	orch := New(store, llmClient, ws, cfg)
+	wsMgr := wsmanager.NewManager(cfg.Storage.PipelineDir)
+	orch := New(store, llmClient, ws, cfg, sandboxMgr, wsMgr)
 
-	return orch, store, nil
+	return orch, store, wsMgr, nil
+}
+
+// buildWorkspaceContext collects data from other pipelines in the same workspace
+// to provide context for coordination checks.
+func (o *Orchestrator) buildWorkspaceContext(workspaceID, excludePipelineID string) string {
+	allPipelines, err := o.store.List()
+	if err != nil {
+		return ""
+	}
+
+	var context strings.Builder
+	context.WriteString("当前工作空间有以下正在进行的任务：\n")
+
+	count := 0
+	for _, p := range allPipelines {
+		// Skip pipelines from other workspaces or the excluded pipeline
+		if p.WorkspaceID != workspaceID || p.ID == excludePipelineID {
+			continue
+		}
+
+		// Only include running or paused pipelines
+		if p.Status != pipeline.StatusRunning && p.Status != pipeline.StatusPaused {
+			continue
+		}
+
+		count++
+
+		// Get task summary from clarify stage
+		taskSummary := "未知任务"
+		if clarifyOut, exists := p.StageOutputs["clarify"]; exists && clarifyOut != nil {
+			if us, ok := clarifyOut.Data["user_story"]; ok {
+				taskSummary = fmt.Sprintf("%v", us)
+			}
+		}
+
+		// Get affected files from locate stage
+		var files []string
+		if locateOut, exists := p.StageOutputs["locate"]; exists && locateOut != nil {
+			if fm, ok := locateOut.Data["files_modified"]; ok {
+				switch v := fm.(type) {
+				case []string:
+					files = v
+				case []interface{}:
+					for _, f := range v {
+						if s, ok := f.(string); ok {
+							files = append(files, s)
+						}
+					}
+				}
+			}
+		}
+
+		context.WriteString(fmt.Sprintf("- 任务%d: %s\n", count, taskSummary))
+		if len(files) > 0 {
+			context.WriteString(fmt.Sprintf("  涉及文件: %v\n", files))
+		}
+		context.WriteString(fmt.Sprintf("  Pipeline ID: %s\n", p.ID))
+		context.WriteString(fmt.Sprintf("  当前阶段: %s\n", p.CurrentStage))
+	}
+
+	if count == 0 {
+		return ""
+	}
+
+	return context.String()
 }

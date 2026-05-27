@@ -43,6 +43,7 @@ var DefaultIgnorePatterns = []string{
 // FileInfo holds metadata about a file in the workspace.
 type FileInfo struct {
 	Path  string `json:"path"`
+	Name  string `json:"name"`
 	Size  int64  `json:"size"`
 	IsDir bool   `json:"is_dir"`
 }
@@ -60,6 +61,11 @@ type Workspace struct {
 	root    string
 	ignore  map[string]bool
 	maxSize int64
+}
+
+// Root returns the absolute path of the workspace root directory.
+func (w *Workspace) Root() string {
+	return w.root
 }
 
 // New creates a new Workspace rooted at the given directory path.
@@ -190,6 +196,7 @@ func (w *Workspace) ListFiles() ([]FileInfo, error) {
 
 		files = append(files, FileInfo{
 			Path:  relPath,
+			Name:  d.Name(),
 			Size:  info.Size(),
 			IsDir: d.IsDir(),
 		})

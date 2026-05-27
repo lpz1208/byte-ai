@@ -1,0 +1,13 @@
+# 3D 模型文件（太大，使用 Git LFS 或单独存储）
+3D_Tiles/
+*.glb
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+*.swo

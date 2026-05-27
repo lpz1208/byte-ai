@@ -1,0 +1,77 @@
+server:
+  addr: ":8083"
+  read_timeout: 30
+  write_timeout: 30
+  allowed_origins:
+    - "http://localhost:5173"
+
+model:
+  provider: "glm"
+  api_key: "your-api-key-here"
+  base_url: "https://open.bigmodel.cn/api/paas/v4"
+  model: "glm-4.7"
+  max_tokens: 16384
+  temperature: 0.2
+
+storage:
+  pipeline_dir: "./data/pipelines"
+  session_dir: "./data/sessions"
+  knowledge_db: "./data/knowledge.db"
+  sandbox_dir: "./data/sandboxes"
+
+workspace:
+  root: "./workspace/conduit"
+  max_files: 200
+  allow_list:
+    - ".go"
+    - ".js"
+    - ".jsx"
+    - ".ts"
+    - ".tsx"
+    - ".vue"
+    - ".sql"
+  deny_list:
+    - "node_modules"
+    - ".git"
+    - "dist"
+    - "build"
+
+pipeline:
+  stages:
+    - "clarify"
+    - "design"
+    - "plan"
+    - "locate"
+    - "generate"
+    - "develop"
+    - "test"
+    - "review"
+    - "deploy"
+    - "knowledge"
+  max_iterations: 3
+  enable_fix_loop: true
+  enable_intervention: true
+
+fix_loop:
+  enabled: true
+  max_iterations: 3
+
+style:
+  enabled: true
+  max_files: 50
+
+preference:
+  enabled: true
+  file_path: "./preferences.yaml"
+
+adaptive:
+  enabled: true
+
+skill:
+  dir: "./skills"
+  hot_reload: true
+
+logging:
+  level: "info"
+  format: "text"
+  output: "stdout"

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -113,7 +114,7 @@ func NewClient(apiKey, model, baseURL string, maxTokens int, temperature float64
 		maxTokens:   maxTokens,
 		temperature: temperature,
 		httpClient: &http.Client{
-			Timeout: 120 * time.Second,
+			Timeout: 300 * time.Second,
 		},
 	}
 }
@@ -136,10 +137,15 @@ func (c *Client) Chat(prompt, systemMsg string) (string, *TokenUsage, error) {
 		return "", nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
+	log.Printf("[LLM] Sending request: model=%s, prompt_len=%d", c.model, len(prompt))
+
 	respBody, err := c.doRequest(bodyBytes)
 	if err != nil {
+		log.Printf("[LLM] Request failed: %v", err)
 		return "", nil, err
 	}
+
+	log.Printf("[LLM] Response received: body_len=%d", len(respBody))
 
 	var chatResp ChatResponse
 	if err := json.Unmarshal(respBody, &chatResp); err != nil {
@@ -155,6 +161,9 @@ func (c *Client) Chat(prompt, systemMsg string) (string, *TokenUsage, error) {
 		CompletionTokens: chatResp.Usage.CompletionTokens,
 		TotalTokens:      chatResp.Usage.TotalTokens,
 	}
+
+	log.Printf("[LLM] Success: prompt_tokens=%d, completion_tokens=%d",
+		usage.PromptTokens, usage.CompletionTokens)
 
 	return chatResp.Choices[0].Message.Content, usage, nil
 }
@@ -407,6 +416,10 @@ func (c *Client) ChatMessagesStream(messages []Message, callback StreamCallback)
 func (c *Client) doRequest(body []byte) ([]byte, error) {
 	url := c.baseURL + "/chat/completions"
 
+	// 记录请求详情（用于调试）
+	log.Printf("[LLM] HTTP Request: url=%s, api_key_prefix=%s",
+		url, c.apiKey[:min(20, len(c.apiKey))])
+
 	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
@@ -417,6 +430,7 @@ func (c *Client) doRequest(body []byte) ([]byte, error) {
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		log.Printf("[LLM] HTTP error: %v", err)
 		return nil, fmt.Errorf("failed to send request: %w", err)
 	}
 	defer resp.Body.Close()
@@ -426,7 +440,10 @@ func (c *Client) doRequest(body []byte) ([]byte, error) {
 		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}
 
+	// 记录非 200 响应的详细信息
 	if resp.StatusCode != http.StatusOK {
+		log.Printf("[LLM] HTTP %d error: %s", resp.StatusCode, string(respBody))
+
 		var errResp struct {
 			Error struct {
 				Message string `json:"message"`
@@ -447,6 +464,14 @@ func (c *Client) doRequest(body []byte) ([]byte, error) {
 	}
 
 	return respBody, nil
+}
+
+// min 返回 a 和 b 中较小的值
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 // buildMessages constructs the message list from a prompt and optional system message.

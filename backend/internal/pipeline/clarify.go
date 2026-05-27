@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/super-individual/backend/internal/config"
@@ -49,11 +50,28 @@ func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOu
 	}
 
 	// Build workspace context
+	ws := input.Workspace
+	if ws == nil {
+		ws = s.ws
+	}
 	fileTree := ""
-	if s.ws != nil {
-		if ft, err := s.ws.FileTree(); err == nil {
+	keyFilesContent := ""
+	if ws != nil {
+		if ft, err := ws.FileTree(); err == nil {
 			fileTree = ft
 		}
+		// Read key files for context (README, package.json, config files, etc.)
+		keyFilesContent = s.readKeyFiles(ws, fileTree)
+	}
+
+	// Build prompt data with workspace coordination context if available
+	promptData := map[string]any{
+		"UserInput":       input.UserInput,
+		"FileTree":        truncateFileTree(fileTree),
+		"KeyFilesContent": keyFilesContent,
+	}
+	if input.WorkspaceContext != "" {
+		promptData["WorkspaceContext"] = input.WorkspaceContext
 	}
 
 	// Check if this is a resume after human answered clarification questions
@@ -62,15 +80,12 @@ func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOu
 	}
 
 	// Render prompts from skill or fallback to hardcoded
-	systemPrompt, userPrompt, err := s.renderPrompts(map[string]any{
-		"UserInput": input.UserInput,
-		"FileTree":  truncateFileTree(fileTree),
-	})
+	systemPrompt, userPrompt, err := s.renderPrompts(promptData)
 	if err != nil {
 		return nil, fmt.Errorf("clarify: render prompts: %w", err)
 	}
 
-	resp, _, err := s.llm.Chat(userPrompt, systemPrompt)
+	resp, _, err := s.llmChat(userPrompt, systemPrompt, input.StreamCallback)
 	if err != nil {
 		return nil, fmt.Errorf("clarify: LLM call failed: %w", err)
 	}
@@ -99,11 +114,22 @@ func (s *ClarifyStage) resumeWithAnswers(ctx context.Context, input *StageInput,
 	default:
 	}
 
+	// Build workspace context
+	ws := input.Workspace
+	if ws == nil {
+		ws = s.ws
+	}
+	keyFilesContent := ""
+	if ws != nil {
+		keyFilesContent = s.readKeyFiles(ws, fileTree)
+	}
+
 	tplData := map[string]any{
-		"UserInput": input.UserInput,
-		"FileTree":  truncateFileTree(fileTree),
-		"Questions":  fmt.Sprintf("%v", extractPrevQuestions(input.StageData)),
-		"Answers":   answers,
+		"UserInput":       input.UserInput,
+		"FileTree":        truncateFileTree(fileTree),
+		"KeyFilesContent": keyFilesContent,
+		"Questions":       fmt.Sprintf("%v", extractPrevQuestions(input.StageData)),
+		"Answers":         answers,
 	}
 
 	var systemPrompt, prompt string
@@ -119,7 +145,7 @@ func (s *ClarifyStage) resumeWithAnswers(ctx context.Context, input *StageInput,
 			return nil, fmt.Errorf("clarify: render resume prompt: %w", err)
 		}
 	} else {
-		systemPrompt = s.buildSystemPrompt(fileTree)
+		systemPrompt = s.buildSystemPromptWithFileTree(fileTree, keyFilesContent)
 		prompt = fmt.Sprintf(
 			"用户最初的需求：\n%s\n\n系统生成了以下澄清问题：\n%v\n\n用户给出了以下回答：\n%s\n\n"+
 				"请结合用户的回答，生成更新后的结构化 JSON 需求分析。questions 数组应为空，因为所有问题都已回答。",
@@ -129,7 +155,7 @@ func (s *ClarifyStage) resumeWithAnswers(ctx context.Context, input *StageInput,
 		)
 	}
 
-	resp, _, err := s.llm.Chat(prompt, systemPrompt)
+	resp, _, err := s.llmChat(prompt, systemPrompt, input.StreamCallback)
 	if err != nil {
 		return nil, fmt.Errorf("clarify: resume LLM call failed: %w", err)
 	}
@@ -149,6 +175,17 @@ func (s *ClarifyStage) resumeWithAnswers(ctx context.Context, input *StageInput,
 	}, nil
 }
 
+// llmChat calls the LLM with streaming if a callback is provided, otherwise non-streaming.
+func (s *ClarifyStage) llmChat(prompt, systemMsg string, cb func(string)) (string, *llm.TokenUsage, error) {
+	if cb != nil {
+		return s.llm.ChatStream(prompt, systemMsg, func(chunk string) bool {
+			cb(chunk)
+			return true
+		})
+	}
+	return s.llm.Chat(prompt, systemMsg)
+}
+
 // renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
 func (s *ClarifyStage) renderPrompts(data map[string]any) (string, string, error) {
 	if s.skill != nil {
@@ -162,8 +199,10 @@ func (s *ClarifyStage) renderPrompts(data map[string]any) (string, string, error
 		}
 		return sys, usr, nil
 	}
-	// Fallback without skill
-	return s.buildSystemPrompt(data["FileTree"].(string)), s.buildInitialPrompt(data["UserInput"].(string)), nil
+	// Fallback without skill - use enhanced prompt with key files
+	fileTree, _ := data["FileTree"].(string)
+	keyFiles, _ := data["KeyFilesContent"].(string)
+	return s.buildSystemPromptWithFileTree(fileTree, keyFiles), s.buildInitialPrompt(data["UserInput"].(string)), nil
 }
 
 func truncateFileTree(fileTree string) string {
@@ -189,19 +228,35 @@ func (s *ClarifyStage) buildSystemPrompt(fileTree string) string {
 	sb.WriteString("  - simple: 单个函数或小功能，无跨模块影响\n")
 	sb.WriteString("  - normal: 子系统内多文件变更\n")
 	sb.WriteString("  - complex: 跨模块变更、新增 API、数据库迁移\n\n")
-	if fileTree != "" {
-		sb.WriteString("## 项目文件结构\n")
-		sb.WriteString("```\n")
-		sb.WriteString(fileTree)
-		sb.WriteString("\n```\n\n")
-		sb.WriteString("请结合文件结构准确识别 affected_areas。\n")
-	}
 	return sb.String()
 }
 
-func (s *ClarifyStage) buildInitialPrompt(userInput string) string {
-	return fmt.Sprintf("分析以下需求，输出结构化的 JSON 需求分析：\n\n%s", userInput)
+// buildSystemPromptWithFileTree builds the system prompt with file tree and key files content
+func (s *ClarifyStage) buildSystemPromptWithFileTree(fileTree, keyFilesContent string) string {
+	base := s.buildSystemPrompt("")
+
+	if fileTree != "" {
+		base += "## 项目文件结构\n"
+		base += "```\n"
+		base += truncateFileTree(fileTree)
+		base += "\n```\n\n"
+		base += "请结合文件结构准确识别 affected_areas。\n\n"
+	}
+
+	if keyFilesContent != "" {
+		base += "## 关键项目文件\n\n"
+		base += keyFilesContent
+		base += "\n"
+	}
+
+	return base
 }
+
+func (s *ClarifyStage) buildInitialPrompt(userInput string) string {
+	prompt := fmt.Sprintf("分析以下需求，输出结构化的 JSON 需求分析：\n\n%s", userInput)
+	return prompt
+}
+
 
 func (s *ClarifyStage) parseClarification(raw string) (map[string]interface{}, error) {
 	jsonStr := ExtractJSON(raw)
@@ -269,4 +324,76 @@ func extractPrevQuestions(stageData map[string]interface{}) []string {
 	default:
 		return nil
 	}
+}
+
+// readKeyFiles reads important project files to give AI better context.
+// It looks for README, package.json, go.mod, requirements.txt, config files, etc.
+func (s *ClarifyStage) readKeyFiles(ws *workspace.Workspace, fileTree string) string {
+	if ws == nil {
+		return ""
+	}
+
+	// Key files to look for (in priority order)
+	keyFileNames := []string{
+		"README.md", "README.txt", "README",
+		"package.json", "package-lock.json",
+		"go.mod", "go.sum",
+		"requirements.txt", "pyproject.toml", "setup.py",
+		"Cargo.toml", "Cargo.lock",
+		"pom.xml", "build.gradle",
+		"config.yaml", "config.yml", "config.json",
+		".env.example", "docker-compose.yml", "Dockerfile",
+		"Makefile", "build.sh",
+	}
+
+	// Build file map from tree
+	lines := strings.Split(fileTree, "\n")
+	fileMap := make(map[string]string)
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		// Extract just the filename
+		parts := strings.Split(line, "/")
+		filename := parts[len(parts)-1]
+		fileMap[filename] = line
+	}
+
+	// Read found key files (up to 8KB total)
+	var budget int64 = 8192
+	var totalSize int64
+	var result strings.Builder
+	var foundFiles []string
+
+	for _, keyName := range keyFileNames {
+		if path, ok := fileMap[keyName]; ok {
+			// Read the file
+			if readResult, err := ws.ReadFile(path); err == nil && readResult.Error == "" {
+				contentSize := int64(len(readResult.Content))
+
+				// Skip if this single file exceeds remaining budget
+				if totalSize+contentSize > budget {
+					log.Printf("[Clarify] Skipping %s: too large (%d bytes)", path, contentSize)
+					continue
+				}
+
+				totalSize += contentSize
+				foundFiles = append(foundFiles, path)
+				result.WriteString(fmt.Sprintf("### %s\n```\n%s\n```\n\n", path, TruncateString(readResult.Content, 2000)))
+			}
+		}
+
+		// Stop if we've used enough budget
+		if totalSize >= budget-1024 {
+			break
+		}
+	}
+
+	if len(foundFiles) > 0 {
+		log.Printf("[Clarify] Read %d key files for context: %v (total: %d bytes)",
+			len(foundFiles), foundFiles, totalSize)
+	}
+
+	return result.String()
 }

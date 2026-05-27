@@ -1,0 +1,38 @@
+{
+  "id": "0b57ef78-0937-4b8c-94b9-6101ad439e08",
+  "status": "failed",
+  "current_stage": "clarify",
+  "input": "为博客平台添加评论功能，用户可以在文章下方发表评论，支持回复和点赞，按时间排序",
+  "stage_outputs": {
+    "coordinate": {
+      "result": "无冲突，任务独立执行",
+      "data": {
+        "affected_pipelines": [],
+        "conflicts": [],
+        "coordination_notes": "",
+        "has_conflict": false
+      },
+      "confidence": 1,
+      "requires_human_review": false
+    }
+  },
+  "human_inputs": {},
+  "active_stages": [
+    "coordinate",
+    "clarify",
+    "design",
+    "plan",
+    "locate",
+    "generate",
+    "develop",
+    "test",
+    "review",
+    "deploy",
+    "knowledge"
+  ],
+  "fix_loop_count": 0,
+  "created_at": "2026-05-25T02:56:10.383588+08:00",
+  "updated_at": "2026-05-25T02:56:10.64239+08:00",
+  "Error": "stage clarify failed: clarify: LLM call failed: LLM API error (status 400): 模型不存在，请检查模型代码。",
+  "error": "ws-5"
+}

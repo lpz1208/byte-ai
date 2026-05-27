@@ -11,17 +11,17 @@ import (
 
 // Config represents the application configuration.
 type Config struct {
-	Server    ServerConfig    `yaml:"server"`
-	Model     ModelConfig     `yaml:"model"`
-	Storage   StorageConfig   `yaml:"storage"`
-	Workspace WorkspaceConfig `yaml:"workspace"`
-	Pipeline  PipelineConfig  `yaml:"pipeline"`
-	FixLoop   FixLoopConfig   `yaml:"fix_loop"`
-	Style     StyleConfig     `yaml:"style"`
+	Server     ServerConfig     `yaml:"server"`
+	Model      ModelConfig      `yaml:"model"`
+	Storage    StorageConfig    `yaml:"storage"`
+	Workspace  WorkspaceConfig  `yaml:"workspace"`
+	Pipeline   PipelineConfig   `yaml:"pipeline"`
+	FixLoop    FixLoopConfig    `yaml:"fix_loop"`
+	Style      StyleConfig      `yaml:"style"`
 	Preference PreferenceConfig `yaml:"preference"`
-	Adaptive  AdaptiveConfig  `yaml:"adaptive"`
-	Skill     SkillConfig     `yaml:"skill"`
-	Logging   LoggingConfig   `yaml:"logging"`
+	Adaptive   AdaptiveConfig   `yaml:"adaptive"`
+	Skill      SkillConfig      `yaml:"skill"`
+	Logging    LoggingConfig    `yaml:"logging"`
 }
 
 // ServerConfig represents HTTP server configuration.
@@ -34,12 +34,12 @@ type ServerConfig struct {
 
 // ModelConfig represents AI model configuration.
 type ModelConfig struct {
-	Provider     string  `yaml:"provider"`
-	APIKey       string  `yaml:"api_key"`
-	BaseURL      string  `yaml:"base_url"`
-	Model        string  `yaml:"model"`
-	MaxTokens    int     `yaml:"max_tokens"`
-	Temperature  float64 `yaml:"temperature"`
+	Provider    string  `yaml:"provider"`
+	APIKey      string  `yaml:"api_key"`
+	BaseURL     string  `yaml:"base_url"`
+	Model       string  `yaml:"model"`
+	MaxTokens   int     `yaml:"max_tokens"`
+	Temperature float64 `yaml:"temperature"`
 }
 
 // StorageConfig represents storage configuration.
@@ -47,6 +47,7 @@ type StorageConfig struct {
 	PipelineDir string `yaml:"pipeline_dir"`
 	SessionDir  string `yaml:"session_dir"`
 	KnowledgeDB string `yaml:"knowledge_db"`
+	SandboxDir  string `yaml:"sandbox_dir"`
 }
 
 // WorkspaceConfig represents workspace configuration.
@@ -123,10 +124,11 @@ func Default() *Config {
 			PipelineDir: filepath.Join(homeDir, ".super-individual", "pipelines"),
 			SessionDir:  filepath.Join(homeDir, ".super-individual", "sessions"),
 			KnowledgeDB: filepath.Join(homeDir, ".super-individual", "knowledge.db"),
+			SandboxDir:  filepath.Join(homeDir, ".super-individual", "sandboxes"),
 		},
 		Workspace: WorkspaceConfig{
-			Root:     "./workspace/conduit",
-			MaxFiles: 200,
+			Root:      "./workspace/conduit",
+			MaxFiles:  200,
 			AllowList: []string{".go", ".js", ".jsx", ".ts", ".tsx", ".vue", ".sql"},
 			DenyList:  []string{"node_modules", ".git", "dist", "build"},
 		},
