@@ -9,19 +9,45 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// ModelOverride allows per-stage model configuration overrides.
+type ModelOverride struct {
+	MaxTokens   int     `yaml:"max_tokens"`
+	Temperature float64 `yaml:"temperature"`
+	Model       string  `yaml:"model"`
+}
+
 // Config represents the application configuration.
 type Config struct {
-	Server     ServerConfig     `yaml:"server"`
-	Model      ModelConfig      `yaml:"model"`
-	Storage    StorageConfig    `yaml:"storage"`
-	Workspace  WorkspaceConfig  `yaml:"workspace"`
-	Pipeline   PipelineConfig   `yaml:"pipeline"`
-	FixLoop    FixLoopConfig    `yaml:"fix_loop"`
-	Style      StyleConfig      `yaml:"style"`
-	Preference PreferenceConfig `yaml:"preference"`
-	Adaptive   AdaptiveConfig   `yaml:"adaptive"`
-	Skill      SkillConfig      `yaml:"skill"`
-	Logging    LoggingConfig    `yaml:"logging"`
+	Server         ServerConfig               `yaml:"server"`
+	Model          ModelConfig                `yaml:"model"`
+	ModelOverrides map[string]*ModelOverride  `yaml:"model_overrides"`
+	Storage        StorageConfig              `yaml:"storage"`
+	Workspace      WorkspaceConfig            `yaml:"workspace"`
+	Pipeline       PipelineConfig             `yaml:"pipeline"`
+	FixLoop        FixLoopConfig              `yaml:"fix_loop"`
+	Style          StyleConfig                `yaml:"style"`
+	Preference     PreferenceConfig           `yaml:"preference"`
+	Adaptive       AdaptiveConfig             `yaml:"adaptive"`
+	Skill          SkillConfig                `yaml:"skill"`
+	Logging        LoggingConfig              `yaml:"logging"`
+}
+
+// ModelConfigForStage returns the effective model config for a given stage name.
+func (c *Config) ModelConfigForStage(stageName string) (model string, maxTokens int, temperature float64) {
+	model = c.Model.Model
+	maxTokens = c.Model.MaxTokens
+	temperature = c.Model.Temperature
+
+	if override, ok := c.ModelOverrides[stageName]; ok {
+		if override.Model != "" {
+			model = override.Model
+		}
+		if override.MaxTokens > 0 {
+			maxTokens = override.MaxTokens
+		}
+		temperature = override.Temperature
+	}
+	return
 }
 
 // ServerConfig represents HTTP server configuration.
@@ -64,6 +90,7 @@ type PipelineConfig struct {
 	MaxIterations      int      `yaml:"max_iterations"`
 	EnableFixLoop      bool     `yaml:"enable_fix_loop"`
 	EnableIntervention bool     `yaml:"enable_intervention"`
+	UseAgent           bool     `yaml:"use_agent"`
 }
 
 // FixLoopConfig controls the automatic fix-loop behavior when code generation fails.
@@ -148,6 +175,7 @@ func Default() *Config {
 			MaxIterations:      3,
 			EnableFixLoop:      true,
 			EnableIntervention: true,
+			UseAgent:           false,
 		},
 		FixLoop: FixLoopConfig{
 			Enabled:       true,

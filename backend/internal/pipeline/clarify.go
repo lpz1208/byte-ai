@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/super-individual/backend/internal/config"
+	"github.com/super-individual/backend/internal/eino"
 	"github.com/super-individual/backend/internal/llm"
 	"github.com/super-individual/backend/internal/skill"
 	"github.com/super-individual/backend/internal/workspace"
@@ -16,15 +17,23 @@ import (
 // ClarifyStage analyses raw user input, produces a structured requirement,
 // and identifies ambiguities that need human clarification.
 type ClarifyStage struct {
-	llm   *llm.Client
-	ws    *workspace.Workspace
-	cfg   *config.Config
-	skill *skill.Skill
+	llm       *llm.Client
+	einoModel *eino.GLMChatModel
+	ws        *workspace.Workspace
+	cfg       *config.Config
+	skill     *skill.Skill
 }
 
 // NewClarifyStage constructs a ClarifyStage.
 func NewClarifyStage(c *llm.Client, ws *workspace.Workspace, cfg *config.Config, s *skill.Skill) *ClarifyStage {
-	return &ClarifyStage{llm: c, ws: ws, cfg: cfg, skill: s}
+	_, maxTokens, temp := cfg.ModelConfigForStage("clarify")
+	return &ClarifyStage{
+		llm:       c,
+		einoModel: eino.NewGLMChatModel(c, maxTokens, temp),
+		ws:        ws,
+		cfg:       cfg,
+		skill:     s,
+	}
 }
 
 func (s *ClarifyStage) Name() string    { return "clarify" }
@@ -43,8 +52,12 @@ func (s *ClarifyStage) HumanIntervention() *InterventionPoint {
 
 // Process executes the clarification logic.
 func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOutput, error) {
+	log.Printf("[Clarify] ====== 需求分析阶段开始 ======")
+	log.Printf("[Clarify] 用户输入: %s", truncateLog(input.UserInput, 200))
+
 	select {
 	case <-ctx.Done():
+		log.Printf("[Clarify] 上下文已取消，退出")
 		return nil, ctx.Err()
 	default:
 	}
@@ -59,9 +72,15 @@ func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOu
 	if ws != nil {
 		if ft, err := ws.FileTree(); err == nil {
 			fileTree = ft
+			log.Printf("[Clarify] 文件树获取成功: %d 字符", len(fileTree))
+		} else {
+			log.Printf("[Clarify] 文件树获取失败: %v", err)
 		}
 		// Read key files for context (README, package.json, config files, etc.)
 		keyFilesContent = s.readKeyFiles(ws, fileTree)
+		log.Printf("[Clarify] 关键文件内容: %d 字符", len(keyFilesContent))
+	} else {
+		log.Printf("[Clarify] 无工作空间上下文")
 	}
 
 	// Build prompt data with workspace coordination context if available
@@ -72,31 +91,49 @@ func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOu
 	}
 	if input.WorkspaceContext != "" {
 		promptData["WorkspaceContext"] = input.WorkspaceContext
+		log.Printf("[Clarify] 包含工作空间协调上下文: %d 字符", len(input.WorkspaceContext))
 	}
 
 	// Check if this is a resume after human answered clarification questions
 	if answers, ok := input.HumanInputs["clarify"]; ok && answers != "" {
+		log.Printf("[Clarify] 检测到人工回答，进入恢复模式")
 		return s.resumeWithAnswers(ctx, input, answers, fileTree)
 	}
 
 	// Render prompts from skill or fallback to hardcoded
+	log.Printf("[Clarify] 开始渲染提示词 (使用 skill: %v)", s.skill != nil)
 	systemPrompt, userPrompt, err := s.renderPrompts(promptData)
 	if err != nil {
+		log.Printf("[Clarify] 渲染提示词失败: %v", err)
 		return nil, fmt.Errorf("clarify: render prompts: %w", err)
 	}
+	log.Printf("[Clarify] 提示词渲染完成: system_prompt_len=%d, user_prompt_len=%d", len(systemPrompt), len(userPrompt))
 
-	resp, _, err := s.llmChat(userPrompt, systemPrompt, input.StreamCallback)
+	// 调用 LLM
+	log.Printf("[Clarify] ====== 开始调用 LLM ======")
+	resp, err := s.llmChat(ctx, userPrompt, systemPrompt, input.StreamCallback)
 	if err != nil {
+		log.Printf("[Clarify] LLM 调用失败: %v", err)
 		return nil, fmt.Errorf("clarify: LLM call failed: %w", err)
 	}
+	log.Printf("[Clarify] LLM 调用完成: 响应长度=%d 字符", len(resp))
+	log.Printf("[Clarify] LLM 响应预览: %s", truncateLog(resp, 300))
 
+	// 解析结果
+	log.Printf("[Clarify] 开始解析 LLM 响应")
 	data, err := s.parseClarification(resp)
 	if err != nil {
+		log.Printf("[Clarify] 解析响应失败: %v", err)
 		return nil, fmt.Errorf("clarify: parse response: %w", err)
 	}
 
 	questions, _ := data["questions"].([]string)
 	requiresHuman := len(questions) > 0
+	complexity, _ := data["complexity"].(string)
+
+	log.Printf("[Clarify] 解析完成: user_story=%s, complexity=%s, questions=%d, requires_human=%v",
+		truncateLog(fmt.Sprintf("%v", data["user_story"]), 100), complexity, len(questions), requiresHuman)
+	log.Printf("[Clarify] ====== 需求分析阶段结束 ======")
 
 	result := fmt.Sprintf("需求分析完成: %v", data["user_story"])
 	return &StageOutput{
@@ -155,7 +192,7 @@ func (s *ClarifyStage) resumeWithAnswers(ctx context.Context, input *StageInput,
 		)
 	}
 
-	resp, _, err := s.llmChat(prompt, systemPrompt, input.StreamCallback)
+	resp, err := s.llmChat(ctx, prompt, systemPrompt, input.StreamCallback)
 	if err != nil {
 		return nil, fmt.Errorf("clarify: resume LLM call failed: %w", err)
 	}
@@ -175,15 +212,12 @@ func (s *ClarifyStage) resumeWithAnswers(ctx context.Context, input *StageInput,
 	}, nil
 }
 
-// llmChat calls the LLM with streaming if a callback is provided, otherwise non-streaming.
-func (s *ClarifyStage) llmChat(prompt, systemMsg string, cb func(string)) (string, *llm.TokenUsage, error) {
+// llmChat calls the LLM via Eino ChatModel with streaming if a callback is provided.
+func (s *ClarifyStage) llmChat(ctx context.Context, prompt, systemMsg string, cb func(string)) (string, error) {
 	if cb != nil {
-		return s.llm.ChatStream(prompt, systemMsg, func(chunk string) bool {
-			cb(chunk)
-			return true
-		})
+		return s.einoModel.ChatStream(ctx, systemMsg, prompt, cb)
 	}
-	return s.llm.Chat(prompt, systemMsg)
+	return s.einoModel.Chat(ctx, systemMsg, prompt)
 }
 
 // renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
@@ -396,4 +430,12 @@ func (s *ClarifyStage) readKeyFiles(ws *workspace.Workspace, fileTree string) st
 	}
 
 	return result.String()
+}
+
+// truncateLog truncates a string for safe logging.
+func truncateLog(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen] + "..."
 }

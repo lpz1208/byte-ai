@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/super-individual/backend/internal/llm"
+	"github.com/super-individual/backend/internal/eino"
 	"github.com/super-individual/backend/internal/workspace"
 )
 
@@ -32,14 +32,14 @@ type parallelWorkerResult struct {
 //  3. Results are merged into a single map
 //
 // Auto-skips parallel generation when file count <= 1.
-func GenerateInParallel(ctx context.Context, client *llm.Client, ws *workspace.Workspace, files []FileSpec, maxWorkers int) (map[string]string, error) {
+func GenerateInParallel(ctx context.Context, chatModel *eino.GLMChatModel, ws *workspace.Workspace, files []FileSpec, maxWorkers int) (map[string]string, error) {
 	if len(files) == 0 {
 		return make(map[string]string), nil
 	}
 
 	// Auto-skip: single file or fewer
 	if len(files) <= 1 {
-		result, err := generateSingle(ctx, client, files[0])
+		result, err := generateSingle(ctx, chatModel, files[0])
 		if err != nil {
 			return nil, err
 		}
@@ -55,10 +55,10 @@ func GenerateInParallel(ctx context.Context, client *llm.Client, ws *workspace.W
 	}
 
 	// Phase 1: Generate shared interface specs
-	interfaceSpec, err := generateInterfaceSpecs(ctx, client, ws, files)
+	interfaceSpec, err := generateInterfaceSpecs(ctx, chatModel, ws, files)
 	if err != nil {
 		// Fall back to sequential generation without shared specs
-		return generateSequential(ctx, client, files)
+		return generateSequential(ctx, chatModel, files)
 	}
 
 	// Phase 2: Worker pool for parallel generation
@@ -80,7 +80,7 @@ func GenerateInParallel(ctx context.Context, client *llm.Client, ws *workspace.W
 				default:
 				}
 
-				content, err := generateFileWithSpec(ctx, client, spec, interfaceSpec)
+				content, err := generateFileWithSpec(ctx, chatModel, spec, interfaceSpec)
 				results <- parallelWorkerResult{Path: spec.Path, Content: content, Error: err}
 			}
 		}()
@@ -113,7 +113,7 @@ func GenerateInParallel(ctx context.Context, client *llm.Client, ws *workspace.W
 
 // generateInterfaceSpecs calls the LLM once to generate shared interface specs
 // that all workers can reference for consistency.
-func generateInterfaceSpecs(ctx context.Context, client *llm.Client, ws *workspace.Workspace, files []FileSpec) (string, error) {
+func generateInterfaceSpecs(ctx context.Context, chatModel *eino.GLMChatModel, ws *workspace.Workspace, files []FileSpec) (string, error) {
 	select {
 	case <-ctx.Done():
 		return "", ctx.Err()
@@ -143,7 +143,7 @@ func generateInterfaceSpecs(ctx context.Context, client *llm.Client, ws *workspa
 	systemPrompt := "You are a senior architect. Generate concise interface specifications (Go or TypeScript interfaces, function signatures, shared types) for the described files. Output only the specifications, no implementations."
 	prompt := sb.String()
 
-	specs, _, err := client.Chat(prompt, systemPrompt)
+	specs, err := chatModel.Chat(ctx, systemPrompt, prompt)
 	if err != nil {
 		return "", fmt.Errorf("generate interface specs: %w", err)
 	}
@@ -152,7 +152,7 @@ func generateInterfaceSpecs(ctx context.Context, client *llm.Client, ws *workspa
 }
 
 // generateFileWithSpec generates a single file using the shared interface specs.
-func generateFileWithSpec(ctx context.Context, client *llm.Client, spec FileSpec, interfaceSpec string) (string, error) {
+func generateFileWithSpec(ctx context.Context, chatModel *eino.GLMChatModel, spec FileSpec, interfaceSpec string) (string, error) {
 	select {
 	case <-ctx.Done():
 		return "", ctx.Err()
@@ -180,7 +180,7 @@ func generateFileWithSpec(ctx context.Context, client *llm.Client, spec FileSpec
 
 	prompt.WriteString("Output the complete file content now.")
 
-	result, _, err := client.Chat(prompt.String(), systemPrompt)
+	result, err := chatModel.Chat(ctx, systemPrompt, prompt.String())
 	if err != nil {
 		return "", err
 	}
@@ -198,12 +198,12 @@ func generateFileWithSpec(ctx context.Context, client *llm.Client, spec FileSpec
 }
 
 // generateSingle generates a single file (no parallelism needed).
-func generateSingle(ctx context.Context, client *llm.Client, spec FileSpec) (string, error) {
-	return generateFileWithSpec(ctx, client, spec, "")
+func generateSingle(ctx context.Context, chatModel *eino.GLMChatModel, spec FileSpec) (string, error) {
+	return generateFileWithSpec(ctx, chatModel, spec, "")
 }
 
 // generateSequential generates files one by one as a fallback.
-func generateSequential(ctx context.Context, client *llm.Client, files []FileSpec) (map[string]string, error) {
+func generateSequential(ctx context.Context, chatModel *eino.GLMChatModel, files []FileSpec) (map[string]string, error) {
 	output := make(map[string]string, len(files))
 	for _, spec := range files {
 		select {
@@ -211,7 +211,7 @@ func generateSequential(ctx context.Context, client *llm.Client, files []FileSpe
 			return output, ctx.Err()
 		default:
 		}
-		content, err := generateFileWithSpec(ctx, client, spec, "")
+		content, err := generateFileWithSpec(ctx, chatModel, spec, "")
 		if err != nil {
 			output[spec.Path] = fmt.Sprintf("ERROR: %v", err)
 			continue

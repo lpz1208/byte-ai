@@ -4,23 +4,35 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/super-individual/backend/internal/config"
+	"github.com/super-individual/backend/internal/eino"
 	"github.com/super-individual/backend/internal/llm"
+	"github.com/super-individual/backend/internal/skill"
 	"github.com/super-individual/backend/internal/workspace"
 )
 
 // PlanStage creates a technical implementation plan from the design blueprint.
 type PlanStage struct {
-	llm *llm.Client
-	ws  *workspace.Workspace
-	cfg *config.Config
+	llm       *llm.Client
+	einoModel *eino.GLMChatModel
+	ws        *workspace.Workspace
+	cfg       *config.Config
+	skill     *skill.Skill
 }
 
 // NewPlanStage constructs a PlanStage.
-func NewPlanStage(c *llm.Client, ws *workspace.Workspace, cfg *config.Config) *PlanStage {
-	return &PlanStage{llm: c, ws: ws, cfg: cfg}
+func NewPlanStage(c *llm.Client, ws *workspace.Workspace, cfg *config.Config, s *skill.Skill) *PlanStage {
+	_, maxTokens, temp := cfg.ModelConfigForStage("plan")
+	return &PlanStage{
+		llm:       c,
+		einoModel: eino.NewGLMChatModel(c, maxTokens, temp),
+		ws:        ws,
+		cfg:       cfg,
+		skill:     s,
+	}
 }
 
 func (s *PlanStage) Name() string    { return "plan" }
@@ -31,6 +43,8 @@ func (s *PlanStage) HumanIntervention() *InterventionPoint {
 
 // Process executes the planning stage.
 func (s *PlanStage) Process(ctx context.Context, input *StageInput) (*StageOutput, error) {
+	log.Printf("[Plan] ====== 技术规划阶段开始 ======")
+
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -42,6 +56,10 @@ func (s *PlanStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 	designDesc := extractStringFromData(input.StageData, "description")
 	edgeCases := extractStringSliceFromData(input.StageData, "edge_cases")
 
+	log.Printf("[Plan] 需求: %s", truncateLogStr(requirement, 150))
+	log.Printf("[Plan] 设计描述: %s", truncateLogStr(designDesc, 150))
+	log.Printf("[Plan] 边界情况: %d 项", len(edgeCases))
+
 	fileTree := ""
 	if s.ws != nil {
 		if ft, err := s.ws.FileTree(); err == nil {
@@ -49,22 +67,56 @@ func (s *PlanStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 		}
 	}
 
-	systemPrompt := s.buildSystemPrompt(fileTree)
-	prompt := s.buildPrompt(requirement, designDesc, edgeCases)
-
-	resp, _, err := s.llm.Chat(prompt, systemPrompt)
+	systemPrompt, prompt, err := s.renderPrompts(requirement, designDesc, edgeCases, fileTree)
 	if err != nil {
+		log.Printf("[Plan] 渲染提示词失败: %v", err)
+		return nil, fmt.Errorf("plan: render prompts: %w", err)
+	}
+
+	log.Printf("[Plan] 提示词准备完成: system_len=%d, user_len=%d", len(systemPrompt), len(prompt))
+	log.Printf("[Plan] ====== 开始调用 LLM ======")
+
+	resp, err := s.einoModel.Chat(ctx, systemPrompt, prompt)
+	if err != nil {
+		log.Printf("[Plan] LLM 调用失败: %v", err)
 		return nil, fmt.Errorf("plan: LLM call failed: %w", err)
 	}
 
+	log.Printf("[Plan] LLM 响应收到: len=%d", len(resp))
+
 	data := s.parsePlanOutput(resp)
+	subTasks := extractSubTasks(data)
+
+	log.Printf("[Plan] ====== 技术规划阶段完成: %d 子任务 ======", len(subTasks))
 
 	return &StageOutput{
-		Result:              fmt.Sprintf("Technical plan with %d sub-tasks generated", len(extractSubTasks(data))),
+		Result:              fmt.Sprintf("Technical plan with %d sub-tasks generated", len(subTasks)),
 		Data:                data,
 		Confidence:          0.80,
 		RequiresHumanReview: false,
 	}, nil
+}
+
+// renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
+func (s *PlanStage) renderPrompts(requirement, design string, edgeCases []string, fileTree string) (string, string, error) {
+	if s.skill != nil {
+		data := map[string]any{
+			"Requirement": requirement,
+			"Design":      design,
+			"EdgeCases":   edgeCases,
+			"FileTree":    truncateFileTree(fileTree),
+		}
+		sys, err := s.skill.RenderSystemPrompt(data)
+		if err != nil {
+			return "", "", err
+		}
+		usr, err := s.skill.RenderUserPrompt(data)
+		if err != nil {
+			return "", "", err
+		}
+		return sys, usr, nil
+	}
+	return s.buildSystemPrompt(fileTree), s.buildPrompt(requirement, design, edgeCases), nil
 }
 
 func (s *PlanStage) buildSystemPrompt(fileTree string) string {

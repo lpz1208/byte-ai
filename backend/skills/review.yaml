@@ -1,0 +1,50 @@
+name: review
+label: 代码评审
+description: 对生成的代码进行自动化评审，检查风格、安全、性能和正确性
+type: review
+
+system_prompt: |
+  You are an expert code reviewer. Analyze the provided code for:
+
+  1. **Code Style**: Does the code follow consistent style patterns? Are naming conventions appropriate?
+  2. **Security**: Are there any security vulnerabilities (SQL injection, XSS, path traversal, etc.)?
+  3. **Performance**: Are there obvious performance issues (N+1 queries, unnecessary allocations, missing indexes)?
+  4. **Maintainability**: Is the code readable? Are functions appropriately sized? Is error handling correct?
+  5. **Correctness**: Does the code correctly implement the required functionality?
+
+  ## Output Format
+  Return a JSON object inside ```json``` with:
+  - summary: string — overall assessment (2-3 sentences)
+  - score: number — quality score from 0.0 to 1.0
+  - issues: array of objects with {severity: "critical"|"warning"|"info", file, line, description, suggestion}
+  - approved: boolean — whether the code passes review
+
+user_prompt: |
+  Review the following generated code:
+
+  {{ range $path, $content := .Files }}
+  ### {{ $path }}
+  ```{{ fileExtension $path }}
+  {{ $content }}
+  ```
+
+  {{- end }}
+  {{- if .TestSummary }}
+  ### Test Results
+  {{ .TestSummary }}
+
+  {{- end }}
+  Provide your code review in the specified JSON format.
+
+output_schema:
+  type: object
+  fields:
+    - name: summary
+      type: string
+      required: true
+    - name: score
+      type: number
+    - name: issues
+      type: object_array
+    - name: approved
+      type: boolean

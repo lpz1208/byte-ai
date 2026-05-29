@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/super-individual/backend/internal/config"
+	"github.com/super-individual/backend/internal/eino"
 	"github.com/super-individual/backend/internal/llm"
 	"github.com/super-individual/backend/internal/model"
 	"github.com/super-individual/backend/internal/pipeline"
@@ -30,16 +31,17 @@ type PipelineEvent struct {
 
 // Orchestrator manages pipeline execution lifecycle.
 type Orchestrator struct {
-	store      *pipeline.PipelineStore
-	llm        *llm.Client
-	ws         *workspace.Workspace
-	cfg        *config.Config
-	stages     map[string]pipeline.Stage
-	skills     *skill.Registry
-	sandboxMgr *sandbox.Manager
-	wsMgr      *wsmanager.Manager
-	mu         sync.RWMutex
-	running    map[string]context.CancelFunc
+	store        *pipeline.PipelineStore
+	llm          *llm.Client
+	defaultModel *eino.GLMChatModel
+	ws           *workspace.Workspace
+	cfg          *config.Config
+	stages       map[string]pipeline.Stage
+	skills       *skill.Registry
+	sandboxMgr   *sandbox.Manager
+	wsMgr        *wsmanager.Manager
+	mu           sync.RWMutex
+	running      map[string]context.CancelFunc
 
 	// Event subscription system for SSE streaming
 	subMu sync.RWMutex
@@ -52,16 +54,18 @@ type Orchestrator struct {
 
 // New creates a new Orchestrator with all dependencies.
 func New(store *pipeline.PipelineStore, llmClient *llm.Client, ws *workspace.Workspace, cfg *config.Config, sandboxMgr *sandbox.Manager, wsMgr *wsmanager.Manager) *Orchestrator {
+	_, maxTokens, temp := cfg.ModelConfigForStage("")
 	o := &Orchestrator{
-		store:      store,
-		llm:        llmClient,
-		ws:         ws,
-		cfg:        cfg,
-		sandboxMgr: sandboxMgr,
-		wsMgr:      wsMgr,
-		stages:     make(map[string]pipeline.Stage),
-		running:    make(map[string]context.CancelFunc),
-		subs:       make(map[string]map[chan PipelineEvent]struct{}),
+		store:        store,
+		llm:          llmClient,
+		defaultModel: eino.NewGLMChatModel(llmClient, maxTokens, temp),
+		ws:           ws,
+		cfg:          cfg,
+		sandboxMgr:   sandboxMgr,
+		wsMgr:        wsMgr,
+		stages:       make(map[string]pipeline.Stage),
+		running:      make(map[string]context.CancelFunc),
+		subs:         make(map[string]map[chan PipelineEvent]struct{}),
 	}
 
 	// Load skills from YAML files
@@ -79,23 +83,25 @@ func New(store *pipeline.PipelineStore, llmClient *llm.Client, ws *workspace.Wor
 // registerStages creates and registers all pipeline stages using the
 // concrete stage implementations from the pipeline package.
 func (o *Orchestrator) registerStages() {
-	// Look up skill for clarify stage
-	var clarifySkill *skill.Skill
-	if o.skills != nil {
-		if s, ok := o.skills.Get("clarify"); ok {
-			clarifySkill = s
+	// Helper to look up a skill by stage name.
+	lookupSkill := func(name string) *skill.Skill {
+		if o.skills != nil {
+			if s, ok := o.skills.Get(name); ok {
+				return s
+			}
 		}
+		return nil
 	}
 
 	o.stages["coordinate"] = pipeline.NewCoordinateStage(o.llm, o.ws, o.cfg)
-	o.stages["clarify"] = pipeline.NewClarifyStage(o.llm, o.ws, o.cfg, clarifySkill)
-	o.stages["design"] = pipeline.NewDesignStage(o.llm, o.ws, o.cfg)
-	o.stages["plan"] = pipeline.NewPlanStage(o.llm, o.ws, o.cfg)
-	o.stages["locate"] = pipeline.NewLocateStage(o.llm, o.ws, o.cfg)
-	o.stages["generate"] = pipeline.NewGenerateStage(o.llm, o.ws, o.cfg)
+	o.stages["clarify"] = pipeline.NewClarifyStage(o.llm, o.ws, o.cfg, lookupSkill("clarify"))
+	o.stages["design"] = pipeline.NewDesignStage(o.llm, o.ws, o.cfg, lookupSkill("design"))
+	o.stages["plan"] = pipeline.NewPlanStage(o.llm, o.ws, o.cfg, lookupSkill("plan"))
+	o.stages["locate"] = pipeline.NewLocateStage(o.llm, o.ws, o.cfg, lookupSkill("locate"))
+	o.stages["generate"] = pipeline.NewGenerateStage(o.llm, o.ws, o.cfg, lookupSkill("generate"))
 	o.stages["develop"] = pipeline.NewDevelopStage(o.llm, o.ws, o.cfg)
-	o.stages["test"] = pipeline.NewTestStage(o.llm, o.ws, o.cfg)
-	o.stages["review"] = pipeline.NewReviewStage(o.llm, o.ws, o.cfg)
+	o.stages["test"] = pipeline.NewTestStage(o.llm, o.ws, o.cfg, lookupSkill("test"))
+	o.stages["review"] = pipeline.NewReviewStage(o.llm, o.ws, o.cfg, lookupSkill("review"))
 	o.stages["deploy"] = pipeline.NewDeployStage(o.llm, o.ws, o.cfg)
 	o.stages["knowledge"] = pipeline.NewKnowledgeStage(o.llm, o.ws, o.cfg)
 }
@@ -194,14 +200,32 @@ func (o *Orchestrator) Start(ctx context.Context, input string, workspaceID stri
 	return state, nil
 }
 
-// Resume resumes a paused pipeline.
+// Resume resumes a paused or failed pipeline.
+// A failed pipeline can be resumed if human input has been injected — this
+// handles the case where the pipeline failed (e.g., LLM timeout) before the
+// user could respond to an intervention prompt.
 func (o *Orchestrator) Resume(ctx context.Context, pipelineID string) error {
 	state, err := o.store.Load(pipelineID)
 	if err != nil {
 		return fmt.Errorf("pipeline not found: %w", err)
 	}
-	if state.Status != pipeline.StatusPaused {
-		return fmt.Errorf("pipeline is not paused (status: %s)", state.Status)
+	if state.Status != pipeline.StatusPaused && state.Status != pipeline.StatusFailed {
+		return fmt.Errorf("pipeline is not paused or failed (status: %s)", state.Status)
+	}
+
+	// Clear the error when resuming from failed state
+	if state.Status == pipeline.StatusFailed {
+		log.Printf("[Orchestrator] 从失败状态恢复流水线: id=%s", pipelineID)
+		state.Error = ""
+	}
+
+	// If user injected answers to an intervention stage that already has output,
+	// remove that stage's output so it gets re-executed with the human answers.
+	for stageName := range state.HumanInputs {
+		if _, exists := state.StageOutputs[stageName]; exists {
+			log.Printf("[Orchestrator] 重新执行阶段 %s（已收到人工输入）", stageName)
+			delete(state.StageOutputs, stageName)
+		}
 	}
 
 	state.Status = pipeline.StatusRunning
@@ -250,7 +274,6 @@ func (o *Orchestrator) ListByWorkspace(workspaceID string) ([]*pipeline.Pipeline
 		return nil, err
 	}
 	var result []*pipeline.PipelineState
-	_ = result // avoid unused if empty
 	for _, s := range all {
 		if s.WorkspaceID == workspaceID {
 			result = append(result, s)
@@ -326,7 +349,7 @@ func stateToModel(s *pipeline.PipelineState) *model.Pipeline {
 			Result:     out.Result,
 			Data:       out.Data,
 			Confidence: float64(out.Confidence),
-			CreatedAt:  time.Now(),
+			CreatedAt:  s.UpdatedAt,
 		}
 		if out.TestResults != nil {
 			p.StageOutputs[name].Data["test_total"] = out.TestResults.Total
@@ -410,10 +433,15 @@ func (o *Orchestrator) ReadWorkspaceFile(pipelineID, relPath string) (*workspace
 
 // run executes the pipeline stages in order.
 func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
+	log.Printf("[Orchestrator] ====== 流水线开始执行 ======")
+	log.Printf("[Orchestrator] Pipeline ID: %s", state.ID)
+	log.Printf("[Orchestrator] 用户输入: %s", truncateStr(state.Input, 200))
+
 	defer func() {
 		o.mu.Lock()
 		delete(o.running, state.ID)
 		o.mu.Unlock()
+		log.Printf("[Orchestrator] 流水线 goroutine 退出: id=%s, status=%s", state.ID, state.Status)
 	}()
 
 	// Determine active stages. Start with all configured stages.
@@ -421,6 +449,7 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 	if len(activeStages) == 0 {
 		activeStages = pipeline.StageNames()
 	}
+	log.Printf("[Orchestrator] 活跃阶段: %v", activeStages)
 
 	// Initialize fix loop state if enabled.
 	fixLoop := pipeline.NewFixLoopState(o.cfg.Pipeline.MaxIterations)
@@ -434,10 +463,12 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 		}
 		startIdx = i + 1
 	}
+	log.Printf("[Orchestrator] 从第 %d 个阶段开始执行 (共 %d 个阶段)", startIdx, len(activeStages))
 
 	for i := startIdx; i < len(activeStages); i++ {
 		select {
 		case <-ctx.Done():
+			log.Printf("[Orchestrator] 上下文取消，中止流水线")
 			state.Status = pipeline.StatusAborted
 			state.UpdatedAt = time.Now()
 			o.store.Save(state)
@@ -446,8 +477,13 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 		}
 
 		stageName := activeStages[i]
+		stageStartTime := time.Now()
+
+		log.Printf("[Orchestrator] ====== 阶段 [%d/%d]: %s 开始 ======", i+1, len(activeStages), stageName)
+
 		stage, ok := o.stages[stageName]
 		if !ok {
+			log.Printf("[Orchestrator] 未知阶段: %s", stageName)
 			o.failPipeline(state, fmt.Sprintf("unknown stage: %s", stageName))
 			return
 		}
@@ -457,16 +493,19 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 		if o.sandboxMgr != nil {
 			if ws, err := o.sandboxMgr.Get(state.ID); err == nil {
 				pipelineWS = ws
+				log.Printf("[Orchestrator] 使用沙箱工作空间: %s", ws.RootPath())
 			}
 		}
 		if pipelineWS == nil {
 			pipelineWS = o.ws
+			log.Printf("[Orchestrator] 使用全局工作空间")
 		}
 
 			// Build workspace context for coordination
 			workspaceContext := ""
 			if state.WorkspaceID != "" && stageName == "coordinate" {
 				workspaceContext = o.buildWorkspaceContext(state.WorkspaceID, state.ID)
+				log.Printf("[Orchestrator] 工作空间协调上下文: %d 字符", len(workspaceContext))
 			}
 
 			// StreamCallback emits stage_stream events for SSE streaming
@@ -490,6 +529,9 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 				StreamCallback:    streamCb,
 			}
 
+			log.Printf("[Orchestrator] 阶段输入准备完成: working_dir=%s, prev_stages=%d",
+				stageInput.WorkingDir, len(state.StageOutputs))
+
 		// Emit stage_start event.
 		state.CurrentStage = stageName
 		state.Status = pipeline.StatusRunning
@@ -505,11 +547,18 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 		})
 
 		// Execute stage.
+		log.Printf("[Orchestrator] 阶段 %s: 调用 Process()", stageName)
 		output, err := stage.Process(ctx, stageInput)
+		stageElapsed := time.Since(stageStartTime)
+
 		if err != nil {
+			log.Printf("[Orchestrator] 阶段 %s 失败 (耗时 %s): %v", stageName, stageElapsed, err)
 			o.failPipeline(state, fmt.Sprintf("stage %s failed: %v", stageName, err))
 			return
 		}
+
+		log.Printf("[Orchestrator] 阶段 %s 成功 (耗时 %s): result=%s, confidence=%.2f",
+			stageName, stageElapsed, truncateStr(output.Result, 100), output.Confidence)
 
 		// Save output.
 		state.StageOutputs[stageName] = output
@@ -544,6 +593,15 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 		intervention := stage.HumanIntervention()
 		if intervention != nil && o.cfg.Pipeline.EnableIntervention {
 			if _, hasInput := state.HumanInputs[stageName]; !hasInput {
+				// 先发出 stage_complete，确保前端收到阶段输出数据
+				o.emit(PipelineEvent{
+					Type:       "stage_complete",
+					PipelineID: state.ID,
+					Stage:      stageName,
+					Data:       output,
+					Timestamp:  time.Now(),
+				})
+
 				state.Status = pipeline.StatusPaused
 				state.UpdatedAt = time.Now()
 				o.store.Save(state)
@@ -573,6 +631,17 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 			if output.TestResults.Failed > 0 && fixLoop.ShouldRetry() {
 				fixLoop.RecordAttempt(output.TestResults.Output, "retrying from generate stage")
 				state.FixLoopCount = fixLoop.CurrentIteration
+
+				// Update fix_loop_state in test output so generate stage can see current iteration
+				if output.Data != nil {
+					output.Data["fix_loop_state"] = map[string]interface{}{
+						"max_iterations":    fixLoop.MaxIterations,
+						"current_iteration": fixLoop.CurrentIteration,
+						"last_error":        fixLoop.LastError,
+						"last_fix":          fixLoop.LastFix,
+					}
+				}
+
 				o.store.Save(state)
 
 				for j, s := range activeStages {
@@ -587,9 +656,12 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 	}
 
 	// Pipeline completed successfully.
+	log.Printf("[Orchestrator] ====== 流水线全部阶段执行完毕 ======")
 	state.Status = pipeline.StatusCompleted
 	state.UpdatedAt = time.Now()
 	o.store.Save(state)
+
+	log.Printf("[Orchestrator] 流水线完成: id=%s, 阶段数=%d", state.ID, len(state.StageOutputs))
 
 	o.emit(PipelineEvent{
 		Type:       "pipeline_complete",
@@ -667,7 +739,7 @@ func (o *Orchestrator) workingDirForPipeline(pipelineID string) string {
 // Chat performs a simple LLM chat without pipeline involvement.
 func (o *Orchestrator) Chat(ctx context.Context, message string) (string, error) {
 	systemPrompt := "You are a helpful AI assistant for software development. You help users understand requirements, plan implementations, and answer technical questions."
-	reply, _, err := o.llm.Chat(message, systemPrompt)
+	reply, err := o.defaultModel.Chat(ctx, systemPrompt, message)
 	if err != nil {
 		return "", err
 	}
@@ -776,4 +848,11 @@ func (o *Orchestrator) buildWorkspaceContext(workspaceID, excludePipelineID stri
 	}
 
 	return context.String()
+}
+
+func truncateStr(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen] + "..."
 }

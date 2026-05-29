@@ -4,27 +4,39 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"os/exec"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/super-individual/backend/internal/config"
+	"github.com/super-individual/backend/internal/eino"
 	"github.com/super-individual/backend/internal/llm"
+	"github.com/super-individual/backend/internal/skill"
 	"github.com/super-individual/backend/internal/workspace"
 )
 
 // TestStage runs automated tests and collects results.
 // If tests fail, it calls the LLM to generate fix suggestions but does NOT auto-retry.
 type TestStage struct {
-	llm *llm.Client
-	ws  *workspace.Workspace
-	cfg *config.Config
+	llm       *llm.Client
+	einoModel *eino.GLMChatModel
+	ws        *workspace.Workspace
+	cfg       *config.Config
+	skill     *skill.Skill
 }
 
 // NewTestStage constructs a TestStage.
-func NewTestStage(c *llm.Client, ws *workspace.Workspace, cfg *config.Config) *TestStage {
-	return &TestStage{llm: c, ws: ws, cfg: cfg}
+func NewTestStage(c *llm.Client, ws *workspace.Workspace, cfg *config.Config, s *skill.Skill) *TestStage {
+	_, maxTokens, temp := cfg.ModelConfigForStage("test")
+	return &TestStage{
+		llm:       c,
+		einoModel: eino.NewGLMChatModel(c, maxTokens, temp),
+		ws:        ws,
+		cfg:       cfg,
+		skill:     s,
+	}
 }
 
 func (s *TestStage) Name() string    { return "test" }
@@ -35,6 +47,8 @@ func (s *TestStage) HumanIntervention() *InterventionPoint {
 
 // Process executes the test stage.
 func (s *TestStage) Process(ctx context.Context, input *StageInput) (*StageOutput, error) {
+	log.Printf("[Test] ====== 测试阶段开始 ======")
+
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -46,17 +60,25 @@ func (s *TestStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 		workingDir = s.ws.RootPath()
 	}
 	if workingDir == "" {
+		log.Printf("[Test] 错误: 没有工作目录")
 		return nil, fmt.Errorf("test: no working directory")
 	}
 
+	log.Printf("[Test] 工作目录: %s", workingDir)
+
 	// Determine test command
 	testCmd := s.detectTestCommand(workingDir)
+	log.Printf("[Test] 检测到测试命令: %s", testCmd)
 
 	// Run tests with timeout
+	log.Printf("[Test] ====== 开始运行测试 ======")
 	testOutput, testErr := s.runTests(ctx, workingDir, testCmd)
+	log.Printf("[Test] 测试运行完成: output_len=%d, err=%v", len(testOutput), testErr)
 
 	// Parse results
 	results := s.parseTestOutput(testOutput, testErr)
+	log.Printf("[Test] 测试结果: total=%d, passed=%d, failed=%d, coverage=%.1f%%",
+		results.Total, results.Passed, results.Failed, results.Coverage)
 
 	// Build stage data
 	data := map[string]interface{}{
@@ -66,6 +88,7 @@ func (s *TestStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 
 	// If tests failed, get LLM fix suggestions
 	if results.Failed > 0 && s.llm != nil {
+		log.Printf("[Test] 测试失败，请求 LLM 生成修复建议")
 		suggestions := s.generateFixSuggestions(ctx, testOutput, input)
 		data["fix_suggestions"] = suggestions
 		data["fix_loop_state"] = map[string]interface{}{
@@ -79,6 +102,8 @@ func (s *TestStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 	if results.Failed > 0 {
 		confidence = float32(results.Passed) / float32(results.Total)
 	}
+
+	log.Printf("[Test] ====== 测试阶段完成: %d passed, %d failed ======", results.Passed, results.Failed)
 
 	return &StageOutput{
 		Result:              fmt.Sprintf("Tests: %d passed, %d failed, %.1f%% coverage", results.Passed, results.Failed, results.Coverage),
@@ -188,13 +213,36 @@ func (s *TestStage) generateFixSuggestions(ctx context.Context, testOutput strin
 	default:
 	}
 
-	systemPrompt := "You are a senior developer analyzing test failures. Provide concise fix suggestions."
-	prompt := fmt.Sprintf("The following test failures occurred:\n\n%s\n\nProvide specific code fix suggestions.",
-		TruncateString(testOutput, 4000))
+	systemPrompt, prompt, err := s.renderFixPrompts(testOutput)
+	if err != nil {
+		return fmt.Sprintf("Failed to render fix prompts: %v", err)
+	}
 
-	suggestions, _, err := s.llm.Chat(prompt, systemPrompt)
+	suggestions, err := s.einoModel.Chat(ctx, systemPrompt, prompt)
 	if err != nil {
 		return fmt.Sprintf("Failed to generate fix suggestions: %v", err)
 	}
 	return suggestions
+}
+
+// renderFixPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
+func (s *TestStage) renderFixPrompts(testOutput string) (string, string, error) {
+	if s.skill != nil {
+		data := map[string]any{
+			"TestOutput": TruncateString(testOutput, 4000),
+		}
+		sys, err := s.skill.RenderSystemPrompt(data)
+		if err != nil {
+			return "", "", err
+		}
+		usr, err := s.skill.RenderUserPrompt(data)
+		if err != nil {
+			return "", "", err
+		}
+		return sys, usr, nil
+	}
+	sys := "You are a senior developer analyzing test failures. Provide concise fix suggestions."
+	usr := fmt.Sprintf("The following test failures occurred:\n\n%s\n\nProvide specific code fix suggestions.",
+		TruncateString(testOutput, 4000))
+	return sys, usr, nil
 }

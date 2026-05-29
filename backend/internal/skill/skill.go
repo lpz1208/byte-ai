@@ -5,11 +5,53 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"text/template"
 
 	"gopkg.in/yaml.v3"
 )
+
+// templateFuncs provides custom functions available in YAML skill templates.
+var templateFuncs = template.FuncMap{
+	"add": func(a, b int) int { return a + b },
+	"join": func(v interface{}, sep string) string {
+		switch s := v.(type) {
+		case []string:
+			return strings.Join(s, sep)
+		case []interface{}:
+			strs := make([]string, 0, len(s))
+			for _, item := range s {
+				strs = append(strs, fmt.Sprintf("%v", item))
+			}
+			return strings.Join(strs, sep)
+		default:
+			return fmt.Sprintf("%v", v)
+		}
+	},
+	"fileExtension": func(path string) string {
+		if idx := strings.LastIndex(path, "."); idx >= 0 {
+			ext := path[idx+1:]
+			switch ext {
+			case "go":
+				return "go"
+			case "js", "jsx":
+				return "javascript"
+			case "ts", "tsx":
+				return "typescript"
+			case "py":
+				return "python"
+			case "sql":
+				return "sql"
+			case "yaml", "yml":
+				return "yaml"
+			default:
+				return ext
+			}
+		}
+		return ""
+	},
+}
 
 // Skill defines the behavior of a pipeline stage via declarative YAML.
 type Skill struct {
@@ -99,20 +141,20 @@ func (r *Registry) loadFile(path string) error {
 	}
 
 	// Compile templates.
-	s.systemTpl, err = template.New(s.Name + "_system").Parse(s.SystemPrompt)
+	s.systemTpl, err = template.New(s.Name + "_system").Funcs(templateFuncs).Parse(s.SystemPrompt)
 	if err != nil {
 		return fmt.Errorf("parse system_prompt template: %w", err)
 	}
 
 	if s.UserPrompt != "" {
-		s.userTpl, err = template.New(s.Name + "_user").Parse(s.UserPrompt)
+		s.userTpl, err = template.New(s.Name + "_user").Funcs(templateFuncs).Parse(s.UserPrompt)
 		if err != nil {
 			return fmt.Errorf("parse user_prompt template: %w", err)
 		}
 	}
 
 	if s.ResumePrompt != "" {
-		s.resumeTpl, err = template.New(s.Name + "_resume").Parse(s.ResumePrompt)
+		s.resumeTpl, err = template.New(s.Name + "_resume").Funcs(templateFuncs).Parse(s.ResumePrompt)
 		if err != nil {
 			return fmt.Errorf("parse resume_prompt template: %w", err)
 		}

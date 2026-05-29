@@ -4,24 +4,36 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/super-individual/backend/internal/config"
+	"github.com/super-individual/backend/internal/eino"
 	"github.com/super-individual/backend/internal/llm"
+	"github.com/super-individual/backend/internal/skill"
 	"github.com/super-individual/backend/internal/workspace"
 )
 
 // ReviewStage performs automated code review on generated code.
 // It checks for style compliance, security issues, performance, and maintainability.
 type ReviewStage struct {
-	llm *llm.Client
-	ws  *workspace.Workspace
-	cfg *config.Config
+	llm       *llm.Client
+	einoModel *eino.GLMChatModel
+	ws        *workspace.Workspace
+	cfg       *config.Config
+	skill     *skill.Skill
 }
 
 // NewReviewStage constructs a ReviewStage.
-func NewReviewStage(c *llm.Client, ws *workspace.Workspace, cfg *config.Config) *ReviewStage {
-	return &ReviewStage{llm: c, ws: ws, cfg: cfg}
+func NewReviewStage(c *llm.Client, ws *workspace.Workspace, cfg *config.Config, s *skill.Skill) *ReviewStage {
+	_, maxTokens, temp := cfg.ModelConfigForStage("review")
+	return &ReviewStage{
+		llm:       c,
+		einoModel: eino.NewGLMChatModel(c, maxTokens, temp),
+		ws:        ws,
+		cfg:       cfg,
+		skill:     s,
+	}
 }
 
 func (s *ReviewStage) Name() string    { return "review" }
@@ -32,6 +44,8 @@ func (s *ReviewStage) HumanIntervention() *InterventionPoint {
 
 // Process executes the code review stage.
 func (s *ReviewStage) Process(ctx context.Context, input *StageInput) (*StageOutput, error) {
+	log.Printf("[Review] ====== 代码审查阶段开始 ======")
+
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -42,7 +56,10 @@ func (s *ReviewStage) Process(ctx context.Context, input *StageInput) (*StageOut
 	generatedFiles := extractGeneratedFilesFromData(input.StageData)
 	testResults := extractTestResultsSummary(input.StageData)
 
+	log.Printf("[Review] 待审查文件: %d, 测试结果: %s", len(generatedFiles), truncateLogStr(testResults, 100))
+
 	if len(generatedFiles) == 0 {
+		log.Printf("[Review] 没有文件需要审查，跳过")
 		return &StageOutput{
 			Result:     "No files to review",
 			Data:       make(map[string]interface{}),
@@ -50,13 +67,22 @@ func (s *ReviewStage) Process(ctx context.Context, input *StageInput) (*StageOut
 		}, nil
 	}
 
-	systemPrompt := s.buildSystemPrompt()
-	prompt := s.buildPrompt(generatedFiles, testResults)
-
-	resp, _, err := s.llm.Chat(prompt, systemPrompt)
+	systemPrompt, prompt, err := s.renderPrompts(generatedFiles, testResults)
 	if err != nil {
+		log.Printf("[Review] 渲染提示词失败: %v", err)
+		return nil, fmt.Errorf("review: render prompts: %w", err)
+	}
+
+	log.Printf("[Review] 提示词准备完成: system_len=%d, user_len=%d", len(systemPrompt), len(prompt))
+	log.Printf("[Review] ====== 开始调用 LLM ======")
+
+	resp, err := s.einoModel.Chat(ctx, systemPrompt, prompt)
+	if err != nil {
+		log.Printf("[Review] LLM 调用失败: %v", err)
 		return nil, fmt.Errorf("review: LLM call failed: %w", err)
 	}
+
+	log.Printf("[Review] LLM 响应收到: len=%d", len(resp))
 
 	data := s.parseReviewOutput(resp)
 
@@ -70,12 +96,34 @@ func (s *ReviewStage) Process(ctx context.Context, input *StageInput) (*StageOut
 		}
 	}
 
+	log.Printf("[Review] ====== 代码审查阶段完成: %d 个问题, 置信度=%.2f ======", len(issues), confidence)
+
 	return &StageOutput{
 		Result:              fmt.Sprintf("Code review completed: %d issues found", len(issues)),
 		Data:                data,
 		Confidence:          confidence,
 		RequiresHumanReview: false,
 	}, nil
+}
+
+// renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
+func (s *ReviewStage) renderPrompts(files map[string]string, testSummary string) (string, string, error) {
+	if s.skill != nil {
+		data := map[string]any{
+			"Files":       files,
+			"TestSummary": testSummary,
+		}
+		sys, err := s.skill.RenderSystemPrompt(data)
+		if err != nil {
+			return "", "", err
+		}
+		usr, err := s.skill.RenderUserPrompt(data)
+		if err != nil {
+			return "", "", err
+		}
+		return sys, usr, nil
+	}
+	return s.buildSystemPrompt(), s.buildPrompt(files, testSummary), nil
 }
 
 func (s *ReviewStage) buildSystemPrompt() string {

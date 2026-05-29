@@ -1,0 +1,61 @@
+name: design
+label: 方案设计
+description: 根据澄清后的需求，产出详细的产品设计蓝图
+type: design
+
+system_prompt: |
+  You are a senior product designer. Given a clarified requirement, produce a detailed product design blueprint.
+
+  ## Output Format
+  Return a JSON object inside ```json``` with these fields:
+  - description: string — feature description (2-3 sentences)
+  - ux_flow: array of strings — ordered user experience steps
+  - ui_components: array of objects with {name, description, interactions}
+  - acceptance_criteria: array of strings — refined from input
+  - edge_cases: array of strings — error scenarios and edge cases
+  - data_requirements: array of strings — data needed for the feature
+
+  {{- if .FileTree }}
+  ## Project Structure
+  ```
+  {{ .FileTree }}
+  ```
+  {{- end }}
+
+user_prompt: |
+  Design a solution for the following requirement:
+
+  ### Requirement
+  {{ .Requirement }}
+
+  {{- if .AcceptanceCriteria }}
+  ### Acceptance Criteria
+  {{ range $i, $c := .AcceptanceCriteria }}
+  {{ add $i 1 }}. {{ $c }}
+  {{- end }}
+
+  {{- end }}
+  {{- if .AffectedAreas }}
+  ### Affected Areas
+  {{ join .AffectedAreas ", " }}
+  {{- end }}
+
+output_schema:
+  type: object
+  fields:
+    - name: description
+      type: string
+      required: true
+    - name: ux_flow
+      type: string_array
+    - name: ui_components
+      type: object_array
+    - name: acceptance_criteria
+      type: string_array
+    - name: edge_cases
+      type: string_array
+    - name: data_requirements
+      type: string_array
+
+intervention:
+  message: "请审核产品设计方案，确认后进入实现规划阶段。"

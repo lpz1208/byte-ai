@@ -385,13 +385,16 @@ func (a *App) ConfirmDelete(title, message string) (bool, error) {
 		Type:          runtime.QuestionDialog,
 		Title:         title,
 		Message:       message,
-		Buttons:       []string{"取消", "确认删除"},
-		DefaultButton: "取消",
+		Buttons:       []string{"No", "Yes"},
+		DefaultButton: "No",
+		CancelButton:  "No",
 	})
 	if err != nil {
+		log.Printf("[App] ConfirmDelete dialog error: %v", err)
 		return false, err
 	}
-	return result == "确认删除", nil
+	log.Printf("[App] ConfirmDelete result: %s", result)
+	return result == "Yes", nil
 }
 
 // ==================== SSE 流式事件监听 ====================

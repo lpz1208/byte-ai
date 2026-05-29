@@ -4,23 +4,35 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/super-individual/backend/internal/config"
+	"github.com/super-individual/backend/internal/eino"
 	"github.com/super-individual/backend/internal/llm"
+	"github.com/super-individual/backend/internal/skill"
 	"github.com/super-individual/backend/internal/workspace"
 )
 
 // DesignStage produces a product design blueprint from clarified requirements.
 type DesignStage struct {
-	llm *llm.Client
-	ws  *workspace.Workspace
-	cfg *config.Config
+	llm       *llm.Client
+	einoModel *eino.GLMChatModel
+	ws        *workspace.Workspace
+	cfg       *config.Config
+	skill     *skill.Skill
 }
 
 // NewDesignStage constructs a DesignStage.
-func NewDesignStage(c *llm.Client, ws *workspace.Workspace, cfg *config.Config) *DesignStage {
-	return &DesignStage{llm: c, ws: ws, cfg: cfg}
+func NewDesignStage(c *llm.Client, ws *workspace.Workspace, cfg *config.Config, s *skill.Skill) *DesignStage {
+	_, maxTokens, temp := cfg.ModelConfigForStage("design")
+	return &DesignStage{
+		llm:       c,
+		einoModel: eino.NewGLMChatModel(c, maxTokens, temp),
+		ws:        ws,
+		cfg:       cfg,
+		skill:     s,
+	}
 }
 
 func (s *DesignStage) Name() string    { return "design" }
@@ -35,6 +47,8 @@ func (s *DesignStage) HumanIntervention() *InterventionPoint {
 
 // Process executes the design stage.
 func (s *DesignStage) Process(ctx context.Context, input *StageInput) (*StageOutput, error) {
+	log.Printf("[Design] ====== 产品设计阶段开始 ======")
+
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -46,6 +60,9 @@ func (s *DesignStage) Process(ctx context.Context, input *StageInput) (*StageOut
 	acceptanceCriteria := s.extractAcceptanceCriteria(input)
 	affectedAreas := s.extractAffectedAreas(input)
 
+	log.Printf("[Design] 需求: %s", truncateLogStr(requirement, 200))
+	log.Printf("[Design] 验收标准: %d 项, 涉及区域: %v", len(acceptanceCriteria), affectedAreas)
+
 	// Build workspace context
 	fileTree := ""
 	if s.ws != nil {
@@ -54,22 +71,56 @@ func (s *DesignStage) Process(ctx context.Context, input *StageInput) (*StageOut
 		}
 	}
 
-	systemPrompt := s.buildSystemPrompt(fileTree)
-	prompt := s.buildPrompt(requirement, acceptanceCriteria, affectedAreas)
-
-	resp, _, err := s.llm.Chat(prompt, systemPrompt)
+	systemPrompt, prompt, err := s.renderPrompts(requirement, acceptanceCriteria, affectedAreas, fileTree)
 	if err != nil {
+		log.Printf("[Design] 渲染提示词失败: %v", err)
+		return nil, fmt.Errorf("design: render prompts: %w", err)
+	}
+
+	log.Printf("[Design] 提示词准备完成: system_len=%d, user_len=%d", len(systemPrompt), len(prompt))
+	log.Printf("[Design] ====== 开始调用 LLM ======")
+
+	resp, err := s.einoModel.Chat(ctx, systemPrompt, prompt)
+	if err != nil {
+		log.Printf("[Design] LLM 调用失败: %v", err)
 		return nil, fmt.Errorf("design: LLM call failed: %w", err)
 	}
 
+	log.Printf("[Design] LLM 响应收到: len=%d", len(resp))
+
 	data := s.parseDesignOutput(resp)
 
+	desc, _ := data["description"].(string)
+	log.Printf("[Design] ====== 产品设计阶段完成: %s ======", truncateLogStr(desc, 100))
+
 	return &StageOutput{
-		Result:              data["description"].(string),
+		Result:              desc,
 		Data:                data,
 		Confidence:          0.80,
 		RequiresHumanReview: true,
 	}, nil
+}
+
+// renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
+func (s *DesignStage) renderPrompts(requirement string, criteria, areas []string, fileTree string) (string, string, error) {
+	if s.skill != nil {
+		data := map[string]any{
+			"Requirement":        requirement,
+			"AcceptanceCriteria": criteria,
+			"AffectedAreas":      areas,
+			"FileTree":           truncateFileTree(fileTree),
+		}
+		sys, err := s.skill.RenderSystemPrompt(data)
+		if err != nil {
+			return "", "", err
+		}
+		usr, err := s.skill.RenderUserPrompt(data)
+		if err != nil {
+			return "", "", err
+		}
+		return sys, usr, nil
+	}
+	return s.buildSystemPrompt(fileTree), s.buildPrompt(requirement, criteria, areas), nil
 }
 
 func (s *DesignStage) buildSystemPrompt(fileTree string) string {
@@ -217,4 +268,11 @@ func (s *DesignStage) extractAffectedAreas(input *StageInput) []string {
 	default:
 		return nil
 	}
+}
+
+func truncateLogStr(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen] + "..."
 }

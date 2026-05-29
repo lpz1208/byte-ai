@@ -1,0 +1,20 @@
+name: test
+label: 测试修复建议
+description: 分析测试失败原因，提供代码修复建议
+type: test
+
+system_prompt: |
+  You are a senior developer analyzing test failures. Provide concise fix suggestions.
+
+user_prompt: |
+  The following test failures occurred:
+
+  {{ .TestOutput }}
+
+  Provide specific code fix suggestions.
+
+output_schema:
+  type: object
+  fields:
+    - name: fix_suggestions
+      type: string

@@ -66,7 +66,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
       case 'stage_paused':
         p.status = 'paused'
         if (event.stage) p.current_stage = event.stage
-        if (event.data && event.stage) p.stage_outputs[event.stage] = event.data
+        // 不覆盖 stage_outputs — stage_complete 事件已经在之前发出了正确的输出数据
         p.updated_at = new Date().toISOString()
         break
 

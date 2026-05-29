@@ -28,18 +28,29 @@ func main() {
 	}
 
 	// 支持多种 LLM Provider（优先级：环境变量 > 配置文件）
+	// 优先级: GLM > DeepSeek > Doubao > OpenAI
 	if v := os.Getenv("GLM_API_KEY"); v != "" {
-		// GLM (智谱AI)
+		// GLM (智谱AI) — Anthropic 兼容
 		cfg.Model.APIKey = v
-		cfg.Model.BaseURL = "https://open.bigmodel.cn/api/paas/v4"
+		cfg.Model.BaseURL = "https://open.bigmodel.cn/api/anthropic"
 		if model := os.Getenv("GLM_MODEL"); model != "" {
 			cfg.Model.Model = model
 		} else {
 			cfg.Model.Model = "glm-4"
 		}
 		log.Printf("[Main] Using GLM: model=%s", cfg.Model.Model)
+	} else if v := os.Getenv("DEEPSEEK_API_KEY"); v != "" {
+		// DeepSeek — OpenAI 兼容
+		cfg.Model.APIKey = v
+		cfg.Model.BaseURL = "https://api.deepseek.com/v1"
+		if model := os.Getenv("DEEPSEEK_MODEL"); model != "" {
+			cfg.Model.Model = model
+		} else {
+			cfg.Model.Model = "deepseek-chat"
+		}
+		log.Printf("[Main] Using DeepSeek: model=%s", cfg.Model.Model)
 	} else if v := os.Getenv("DOUBAO_API_KEY"); v != "" {
-		// 豆包（Volces/火山引擎）
+		// 豆包（Volces/火山引擎）— OpenAI 兼容
 		cfg.Model.APIKey = v
 		if v := os.Getenv("DOUBAO_MODEL"); v != "" {
 			cfg.Model.Model = v
@@ -65,9 +76,11 @@ func main() {
 		// 检测 provider 类型
 		provider := "unknown"
 		if strings.Contains(cfg.Model.BaseURL, "bigmodel") {
-			provider = "GLM"
+			provider = "GLM (Anthropic)"
+		} else if strings.Contains(cfg.Model.BaseURL, "deepseek") {
+			provider = "DeepSeek (OpenAI)"
 		} else if strings.Contains(cfg.Model.BaseURL, "volces") {
-			provider = "Doubao"
+			provider = "Doubao (OpenAI)"
 		} else if strings.Contains(cfg.Model.BaseURL, "openai") {
 			provider = "OpenAI"
 		}

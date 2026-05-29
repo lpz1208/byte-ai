@@ -6,12 +6,42 @@ server:
     - "http://localhost:5173"
 
 model:
-  provider: "glm"
-  api_key: "2d8e511293aa45d38cb6595ab23392ab.AW2D2lC3HXzbAwMt"
-  base_url: "https://open.bigmodel.cn/api/paas/v4"
-  model: "glm-4.7"
+  provider: "deepseek"
+  api_key: "sk-db14c8e8f2a84b35871ab0d9b323de17"
+  base_url: "https://api.deepseek.com/v1"
+  model: "deepseek-v4-flash"
   max_tokens: 16384
   temperature: 0.2
+
+# --- 多 Provider 支持 ---
+# 优先级: GLM > DeepSeek > Doubao > OpenAI
+# 通过环境变量切换模型，无需修改此文件：
+#
+#   DeepSeek:
+#     export DEEPSEEK_API_KEY=sk-xxx
+#     export DEEPSEEK_MODEL=deepseek-chat           # 或 deepseek-reasoner
+#
+#   GLM (智谱AI):
+#     export GLM_API_KEY=xxx
+#     export GLM_MODEL=glm-4.7
+#
+#   Doubao (豆包):
+#     export DOUBAO_API_KEY=xxx
+#     export DOUBAO_MODEL=doubao-seed-2.0
+#
+#   OpenAI:
+#     export OPENAI_API_KEY=sk-xxx
+#     export OPENAI_MODEL=gpt-4
+#
+# DeepSeek / Doubao / OpenAI 使用 OpenAI 兼容协议 (含 Tool Calling)；
+# GLM 使用 Anthropic 兼容协议 (含 Tool Calling)。
+
+model_overrides:
+  generate:
+    max_tokens: 32768
+    temperature: 0.1
+  review:
+    temperature: 0.0
 
 storage:
   pipeline_dir: "./data/pipelines"
@@ -51,6 +81,7 @@ pipeline:
   max_iterations: 3
   enable_fix_loop: true
   enable_intervention: true
+  use_agent: true
 
 fix_loop:
   enabled: true

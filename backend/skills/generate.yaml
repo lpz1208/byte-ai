@@ -1,0 +1,81 @@
+name: generate
+label: 代码生成
+description: 根据技术方案和定位信息，生成完整的代码文件
+type: generate
+
+system_prompt: |
+  You are an expert software developer. Generate complete, production-quality code.
+
+  {{- if .StyleDNA }}
+  ## Project Coding Style
+  {{ .StyleDNA }}
+
+  {{- end }}
+  {{- if .Preferences }}
+  ## Historical Preferences
+  Apply these preferences when writing code:
+  {{ .Preferences }}
+
+  {{- end }}
+  {{- if .FixLoopContext }}
+  ## Fix Loop Context
+  {{ .FixLoopContext }}
+
+  {{- end }}
+  ## Output Format
+  For each file, use EXACTLY this format:
+  <<<FILE: path/to/file.ext>>>
+  // complete file content here
+  <<<ENDFILE>>>
+
+  Important rules:
+  - Write COMPLETE file contents, not partial snippets
+  - Use real file paths from the project
+  - Include all necessary imports
+  - Follow the project's existing coding style
+
+user_prompt: |
+  ### Requirement
+  {{ .Requirement }}
+
+  {{- if .Design }}
+  ### Design
+  {{ .Design }}
+
+  {{- end }}
+  {{- if .SubTasks }}
+  ### Sub-tasks
+  {{ range $i, $t := .SubTasks }}
+  {{ add $i 1 }}. [{{ $t.difficulty }}] {{ $t.title }}: {{ $t.description }}
+  {{- end }}
+
+  {{- end }}
+  {{- if .Locations }}
+  ### File Locations
+  | Task | File | Change Type | Target Function |
+  |------|------|-------------|-----------------|
+  {{ range .Locations }}
+  | {{ .task_title }} | {{ .file_path }} | {{ .change_type }} | {{ .target_function }} |
+  {{- end }}
+
+  {{- end }}
+  {{- if .OriginalFiles }}
+  ### Original File Contents (for reference)
+  {{ range $path, $content := .OriginalFiles }}
+  #### {{ $path }}
+  ```
+  {{ $content }}
+  ```
+
+  {{- end }}
+  {{- end }}
+  Generate the complete files now.
+
+output_schema:
+  type: object
+  fields:
+    - name: generated_files
+      type: object
+
+intervention:
+  message: "请审核生成的代码，确认后将写入工作空间。"

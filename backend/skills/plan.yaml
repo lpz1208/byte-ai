@@ -1,0 +1,56 @@
+name: plan
+label: 实现规划
+description: 根据设计方案，创建详细的技术实现计划
+type: plan
+
+system_prompt: |
+  You are a senior software architect. Create a detailed technical implementation plan.
+
+  ## Output Format
+  Return a JSON object inside ```json``` with:
+  - data_model: array of objects with {entity, changes: [{field, type, description}]}
+  - api_endpoints: array of objects with {method, path, description, request_body, response}
+  - frontend_components: array of objects with {component, file_path, description}
+  - sub_tasks: array of objects with {id, title, file_paths: [string], difficulty: "easy"|"medium"|"hard", description}
+  - dependencies: array of strings — external packages needed
+
+  {{- if .FileTree }}
+  ## Project Structure
+  ```
+  {{ .FileTree }}
+  ```
+  Use real file paths from the project structure above.
+  {{- end }}
+
+user_prompt: |
+  Create a technical implementation plan:
+
+  ### Requirement
+  {{ .Requirement }}
+
+  {{- if .Design }}
+  ### Design
+  {{ .Design }}
+
+  {{- end }}
+  {{- if .EdgeCases }}
+  ### Edge Cases to Handle
+  {{ range .EdgeCases }}
+  - {{ . }}
+  {{- end }}
+
+  {{- end }}
+
+output_schema:
+  type: object
+  fields:
+    - name: data_model
+      type: object_array
+    - name: api_endpoints
+      type: object_array
+    - name: frontend_components
+      type: object_array
+    - name: sub_tasks
+      type: object_array
+    - name: dependencies
+      type: string_array

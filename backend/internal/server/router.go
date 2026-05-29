@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -316,7 +317,14 @@ func (r *Router) openWorkspace(c *gin.Context) {
 }
 
 func openInSystem(path string) error {
-	return exec.Command("open", path).Start()
+	switch runtime.GOOS {
+	case "darwin":
+		return exec.Command("open", path).Start()
+	case "windows":
+		return exec.Command("explorer", path).Start()
+	default:
+		return exec.Command("xdg-open", path).Start()
+	}
 }
 
 
@@ -371,14 +379,30 @@ func (r *Router) browseDir(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"path": path})
 }
 
-// nativeFolderPicker opens a macOS Finder folder selection dialog.
+// nativeFolderPicker opens a native OS folder selection dialog.
 func nativeFolderPicker() (string, error) {
-	script := "POSIX path of (choose folder with prompt \"Select workspace directory\")"
-	out, err := exec.Command("osascript", "-e", script).Output()
-	if err != nil {
-		return "", err
+	switch runtime.GOOS {
+	case "darwin":
+		script := "POSIX path of (choose folder with prompt \"Select workspace directory\")"
+		out, err := exec.Command("osascript", "-e", script).Output()
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(string(out)), nil
+	case "windows":
+		script := `Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = "Select workspace directory"; if ($d.ShowDialog() -eq "OK") { $d.SelectedPath } else { "" }`
+		out, err := exec.Command("powershell", "-NoProfile", "-Command", script).Output()
+		if err != nil {
+			return "", err
+		}
+		path := strings.TrimSpace(string(out))
+		if path == "" {
+			return "", fmt.Errorf("no folder selected")
+		}
+		return path, nil
+	default:
+		return "", fmt.Errorf("folder picker not supported on %s", runtime.GOOS)
 	}
-	return strings.TrimSpace(string(out)), nil
 }
 
 // chatHandler handles simple LLM chat requests.
@@ -428,7 +452,10 @@ func (r *Router) streamPipeline(c *gin.Context) {
 	defer r.orchestrator.Unsubscribe(id, ch)
 
 	// Send initial connection event
-	fmt.Fprintf(c.Writer, ": connected\n\n")
+	if _, err := fmt.Fprintf(c.Writer, ": connected\n\n"); err != nil {
+		log.Printf("[Router] SSE write error on connect: %v", err)
+		return
+	}
 	flusher.Flush()
 
 	ctx := c.Request.Context()
@@ -440,8 +467,15 @@ func (r *Router) streamPipeline(c *gin.Context) {
 			if !ok {
 				return
 			}
-			data, _ := json.Marshal(event)
-			fmt.Fprintf(c.Writer, "data: %s\n\n", data)
+			data, err := json.Marshal(event)
+			if err != nil {
+				log.Printf("[Router] SSE JSON marshal error: %v", err)
+				continue
+			}
+			if _, err := fmt.Fprintf(c.Writer, "data: %s\n\n", data); err != nil {
+				log.Printf("[Router] SSE write error: %v", err)
+				return
+			}
 			flusher.Flush()
 		}
 	}

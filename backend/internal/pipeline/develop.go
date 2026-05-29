@@ -37,7 +37,13 @@ func (s *DevelopStage) Process(ctx context.Context, input *StageInput) (*StageOu
 	default:
 	}
 
-	if s.ws == nil {
+	// Use the pipeline-specific workspace (sandbox) when available,
+	// falling back to the global workspace.
+	ws := input.Workspace
+	if ws == nil {
+		ws = s.ws
+	}
+	if ws == nil {
 		return nil, fmt.Errorf("develop: workspace is nil")
 	}
 
@@ -61,10 +67,10 @@ func (s *DevelopStage) Process(ctx context.Context, input *StageInput) (*StageOu
 
 		// Check if this is a diff
 		if isDiffContent(content) {
-			err := s.applyDiff(path, content)
+			err := s.applyDiff(ws, path, content)
 			if err != nil {
 				// Fall back to full file write
-				if writeErr := s.ws.WriteFile(path, []byte(content)); writeErr != nil {
+				if writeErr := ws.WriteFile(path, []byte(content)); writeErr != nil {
 					failureFiles = append(failureFiles, path)
 					errorMessages = append(errorMessages, fmt.Sprintf("%s: diff apply failed: %v, write fallback failed: %v", path, err, writeErr))
 					continue
@@ -73,7 +79,7 @@ func (s *DevelopStage) Process(ctx context.Context, input *StageInput) (*StageOu
 			successFiles = append(successFiles, path)
 		} else {
 			// Full file write
-			if err := s.ws.WriteFile(path, []byte(content)); err != nil {
+			if err := ws.WriteFile(path, []byte(content)); err != nil {
 				failureFiles = append(failureFiles, path)
 				errorMessages = append(errorMessages, fmt.Sprintf("%s: %v", path, err))
 				continue
@@ -139,9 +145,9 @@ func isDiffContent(content string) bool {
 }
 
 // applyDiff applies a unified diff to an existing file in the workspace.
-func (s *DevelopStage) applyDiff(path string, diffContent string) error {
+func (s *DevelopStage) applyDiff(ws *workspace.Workspace, path string, diffContent string) error {
 	// Read original content
-	result, err := s.ws.ReadFile(path)
+	result, err := ws.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("cannot read original file for diff: %w", err)
 	}
@@ -152,7 +158,7 @@ func (s *DevelopStage) applyDiff(path string, diffContent string) error {
 		return err
 	}
 
-	return s.ws.WriteFile(path, []byte(patched))
+	return ws.WriteFile(path, []byte(patched))
 }
 
 // applySimplePatch applies a basic unified diff. This handles the common

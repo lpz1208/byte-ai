@@ -3,25 +3,41 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
 
+	"github.com/cloudwego/eino/compose"
+	"github.com/cloudwego/eino/flow/agent/react"
+	"github.com/cloudwego/eino/schema"
 	"github.com/super-individual/backend/internal/config"
+	"github.com/super-individual/backend/internal/eino"
+	eino_tool "github.com/super-individual/backend/internal/eino/tool"
 	"github.com/super-individual/backend/internal/llm"
+	"github.com/super-individual/backend/internal/skill"
 	"github.com/super-individual/backend/internal/workspace"
 )
 
 // GenerateStage calls the LLM to produce code in <<<FILE: path>>>...<<<ENDFILE>>> format.
 // It supports full-file mode and diff mode, injects coding style DNA and fix-loop context.
 type GenerateStage struct {
-	llm *llm.Client
-	ws  *workspace.Workspace
-	cfg *config.Config
+	llm       *llm.Client
+	einoModel *eino.GLMChatModel
+	ws        *workspace.Workspace
+	cfg       *config.Config
+	skill     *skill.Skill
 }
 
 // NewGenerateStage constructs a GenerateStage.
-func NewGenerateStage(c *llm.Client, ws *workspace.Workspace, cfg *config.Config) *GenerateStage {
-	return &GenerateStage{llm: c, ws: ws, cfg: cfg}
+func NewGenerateStage(c *llm.Client, ws *workspace.Workspace, cfg *config.Config, s *skill.Skill) *GenerateStage {
+	_, maxTokens, temp := cfg.ModelConfigForStage("generate")
+	return &GenerateStage{
+		llm:       c,
+		einoModel: eino.NewGLMChatModel(c, maxTokens, temp),
+		ws:        ws,
+		cfg:       cfg,
+		skill:     s,
+	}
 }
 
 func (s *GenerateStage) Name() string    { return "generate" }
@@ -36,6 +52,8 @@ func (s *GenerateStage) HumanIntervention() *InterventionPoint {
 
 // Process executes the code generation stage.
 func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageOutput, error) {
+	log.Printf("[Generate] ====== 代码生成阶段开始 ======")
+
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -48,21 +66,41 @@ func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageO
 	subTasks := extractSubTasksForGenerate(input.StageData)
 	locations := extractLocationsForGenerate(input.StageData)
 
+	log.Printf("[Generate] 需求: %s", truncateLogStr(requirement, 100))
+	log.Printf("[Generate] 子任务: %d, 定位: %d", len(subTasks), len(locations))
+
 	// Read original files that will be modified
 	filePaths := extractStringSliceFromData(input.StageData, "file_paths")
 	originalFiles := make(map[string]string)
 	if s.ws != nil && len(filePaths) > 0 {
 		originalFiles = ReadOriginalFiles(s.ws, filePaths, 20480) // 20KB max
+		log.Printf("[Generate] 读取了 %d 个原始文件", len(originalFiles))
 	}
 
 	// Build system prompt with style DNA, preferences, and fix loop context
-	systemPrompt := s.buildSystemPrompt(originalFiles, input)
-	prompt := s.buildPrompt(requirement, design, subTasks, locations, originalFiles)
-
-	resp, _, err := s.llm.Chat(prompt, systemPrompt)
+	systemPrompt, prompt, err := s.renderPrompts(requirement, design, subTasks, locations, originalFiles, input)
 	if err != nil {
+		log.Printf("[Generate] 渲染提示词失败: %v", err)
+		return nil, fmt.Errorf("generate: render prompts: %w", err)
+	}
+
+	log.Printf("[Generate] 提示词准备完成: system_len=%d, user_len=%d", len(systemPrompt), len(prompt))
+
+	// If agent mode is enabled and workspace is available, use ReAct Agent with tools.
+	if s.cfg.Pipeline.UseAgent && s.ws != nil {
+		log.Printf("[Generate] ====== Agent 模式已启用，使用 ReAct Agent ======")
+		return s.processWithAgent(ctx, input, systemPrompt, prompt)
+	}
+
+	log.Printf("[Generate] ====== 开始调用 LLM (标准模式) ======")
+
+	resp, err := s.einoModel.Chat(ctx, systemPrompt, prompt)
+	if err != nil {
+		log.Printf("[Generate] LLM 调用失败: %v", err)
 		return nil, fmt.Errorf("generate: LLM call failed: %w", err)
 	}
+
+	log.Printf("[Generate] LLM 响应收到: len=%d", len(resp))
 
 	// Parse generated files from the response
 	generatedFiles := s.extractGeneratedFiles(resp)
@@ -76,6 +114,8 @@ func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageO
 		modifiedPaths = append(modifiedPaths, path)
 	}
 
+	log.Printf("[Generate] ====== 代码生成阶段完成: %d 个文件 ======", len(generatedFiles))
+
 	return &StageOutput{
 		Result:              fmt.Sprintf("Generated %d files", len(generatedFiles)),
 		Data: map[string]interface{}{
@@ -86,6 +126,98 @@ func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageO
 		RequiresHumanReview: true,
 		FilesModified:       modifiedPaths,
 	}, nil
+}
+
+// processWithAgent uses Eino's ReAct agent with tools (read, write, edit, shell, grep, glob)
+// to generate code iteratively. The agent can read existing files, edit them, write new files,
+// run tests, and fix issues - all within a single LLM call loop.
+func (s *GenerateStage) processWithAgent(ctx context.Context, input *StageInput, systemPrompt, prompt string) (*StageOutput, error) {
+	// Build the tool set from the workspace
+	tools := eino_tool.NewToolSet(s.ws)
+
+	// Create ReAct agent with tool-calling chat model
+	agent, err := react.NewAgent(ctx, &react.AgentConfig{
+		ToolCallingModel: s.einoModel,
+		ToolsConfig: compose.ToolsNodeConfig{
+			Tools: tools,
+		},
+		MessageModifier: func(ctx context.Context, msgs []*schema.Message) []*schema.Message {
+			return append([]*schema.Message{
+				schema.SystemMessage(systemPrompt),
+			}, msgs...)
+		},
+		MaxStep: 30,
+	})
+	if err != nil {
+		log.Printf("[Generate] 创建 ReAct Agent 失败: %v", err)
+		return nil, fmt.Errorf("generate: create agent: %w", err)
+	}
+
+	log.Printf("[Generate] ReAct Agent 创建成功，工具数=%d，最大步骤数=30", len(tools))
+
+	// Prepare the initial message
+	messages := []*schema.Message{
+		schema.UserMessage(prompt),
+	}
+
+	log.Printf("[Generate] ====== 开始 ReAct Agent 循环 ======")
+	result, err := agent.Generate(ctx, messages)
+	if err != nil {
+		log.Printf("[Generate] ReAct Agent 执行失败: %v", err)
+		return nil, fmt.Errorf("generate: agent execution failed: %w", err)
+	}
+
+	log.Printf("[Generate] ReAct Agent 完成: content_len=%d", len(result.Content))
+
+	// Parse generated files from the agent's final response
+	generatedFiles := s.extractGeneratedFiles(result.Content)
+	if len(generatedFiles) == 0 {
+		generatedFiles = s.extractFencedFiles(result.Content)
+	}
+
+	var modifiedPaths []string
+	for path := range generatedFiles {
+		modifiedPaths = append(modifiedPaths, path)
+	}
+
+	log.Printf("[Generate] ====== Agent 代码生成阶段完成: %d 个文件 ======", len(generatedFiles))
+
+	return &StageOutput{
+		Result:              fmt.Sprintf("Agent generated %d files", len(generatedFiles)),
+		Data: map[string]interface{}{
+			"generated_files": generatedFiles,
+			"raw_output":      TruncateString(result.Content, 5000),
+		},
+		Confidence:          0.80,
+		RequiresHumanReview: true,
+		FilesModified:       modifiedPaths,
+	}, nil
+}
+
+// renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
+func (s *GenerateStage) renderPrompts(requirement, design string, subTasks, locations []interface{}, originalFiles map[string]string, input *StageInput) (string, string, error) {
+	if s.skill != nil {
+		data := map[string]any{
+			"Requirement":    requirement,
+			"Design":         design,
+			"SubTasks":       subTasks,
+			"Locations":      locations,
+			"OriginalFiles":  originalFiles,
+			"StyleDNA":       s.extractStyleDNA(),
+			"Preferences":    s.loadPreferences(),
+			"FixLoopContext": s.buildFixLoopPrompt(input.StageData),
+		}
+		sys, err := s.skill.RenderSystemPrompt(data)
+		if err != nil {
+			return "", "", err
+		}
+		usr, err := s.skill.RenderUserPrompt(data)
+		if err != nil {
+			return "", "", err
+		}
+		return sys, usr, nil
+	}
+	return s.buildSystemPrompt(originalFiles, input), s.buildPrompt(requirement, design, subTasks, locations, originalFiles), nil
 }
 
 func (s *GenerateStage) buildSystemPrompt(originalFiles map[string]string, input *StageInput) string {

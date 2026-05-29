@@ -4,24 +4,36 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/super-individual/backend/internal/config"
+	"github.com/super-individual/backend/internal/eino"
 	"github.com/super-individual/backend/internal/llm"
+	"github.com/super-individual/backend/internal/skill"
 	"github.com/super-individual/backend/internal/workspace"
 )
 
 // LocateStage identifies the exact files and functions that need modification
 // based on the technical plan and sub-tasks.
 type LocateStage struct {
-	llm *llm.Client
-	ws  *workspace.Workspace
-	cfg *config.Config
+	llm       *llm.Client
+	einoModel *eino.GLMChatModel
+	ws        *workspace.Workspace
+	cfg       *config.Config
+	skill     *skill.Skill
 }
 
 // NewLocateStage constructs a LocateStage.
-func NewLocateStage(c *llm.Client, ws *workspace.Workspace, cfg *config.Config) *LocateStage {
-	return &LocateStage{llm: c, ws: ws, cfg: cfg}
+func NewLocateStage(c *llm.Client, ws *workspace.Workspace, cfg *config.Config, s *skill.Skill) *LocateStage {
+	_, maxTokens, temp := cfg.ModelConfigForStage("locate")
+	return &LocateStage{
+		llm:       c,
+		einoModel: eino.NewGLMChatModel(c, maxTokens, temp),
+		ws:        ws,
+		cfg:       cfg,
+		skill:     s,
+	}
 }
 
 func (s *LocateStage) Name() string    { return "locate" }
@@ -32,6 +44,8 @@ func (s *LocateStage) HumanIntervention() *InterventionPoint {
 
 // Process executes the locate stage.
 func (s *LocateStage) Process(ctx context.Context, input *StageInput) (*StageOutput, error) {
+	log.Printf("[Locate] ====== 文件定位阶段开始 ======")
+
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -41,12 +55,15 @@ func (s *LocateStage) Process(ctx context.Context, input *StageInput) (*StageOut
 	// Extract sub-tasks from plan stage
 	subTasks := s.extractSubTasks(input.StageData)
 	if len(subTasks) == 0 {
+		log.Printf("[Locate] 未找到子任务，跳过")
 		return &StageOutput{
 			Result:     "No sub-tasks found in plan data",
 			Data:       make(map[string]interface{}),
 			Confidence: 0.5,
 		}, nil
 	}
+
+	log.Printf("[Locate] 找到 %d 个子任务", len(subTasks))
 
 	// Build file tree context
 	fileTree := ""
@@ -61,22 +78,35 @@ func (s *LocateStage) Process(ctx context.Context, input *StageInput) (*StageOut
 	fileContents := make(map[string]string)
 	if s.ws != nil && len(filePaths) > 0 {
 		fileContents = ReadOriginalFiles(s.ws, filePaths, 20480)
+		log.Printf("[Locate] 读取了 %d 个文件内容", len(fileContents))
 	}
 
-	systemPrompt := s.buildSystemPrompt(fileTree, fileContents)
-	prompt := s.buildPrompt(subTasks)
-
-	resp, _, err := s.llm.Chat(prompt, systemPrompt)
+	systemPrompt, prompt, err := s.renderPrompts(subTasks, fileTree, fileContents)
 	if err != nil {
+		log.Printf("[Locate] 渲染提示词失败: %v", err)
+		return nil, fmt.Errorf("locate: render prompts: %w", err)
+	}
+
+	log.Printf("[Locate] 提示词准备完成: system_len=%d, user_len=%d", len(systemPrompt), len(prompt))
+	log.Printf("[Locate] ====== 开始调用 LLM ======")
+
+	resp, err := s.einoModel.Chat(ctx, systemPrompt, prompt)
+	if err != nil {
+		log.Printf("[Locate] LLM 调用失败: %v", err)
 		return nil, fmt.Errorf("locate: LLM call failed: %w", err)
 	}
 
+	log.Printf("[Locate] LLM 响应收到: len=%d", len(resp))
+
 	locations := s.parseLocations(resp)
 	allFiles := s.collectFiles(locations)
+	locationMaps := s.locationsToMaps(locations)
+
+	log.Printf("[Locate] ====== 文件定位阶段完成: %d 处修改, %d 个文件 ======", len(locations), len(allFiles))
 
 	return &StageOutput{
 		Result:              fmt.Sprintf("Located %d modifications across %d files", len(locations), len(allFiles)),
-		Data:                map[string]interface{}{"locations": locations, "file_paths": allFiles},
+		Data:                map[string]interface{}{"locations": locationMaps, "file_paths": allFiles},
 		Confidence:          0.85,
 		RequiresHumanReview: false,
 	}, nil
@@ -89,6 +119,27 @@ type locateEntry struct {
 	ChangeType   string `json:"change_type"` // "modify" or "add"
 	TargetFunc   string `json:"target_function"`
 	Reason       string `json:"reason"`
+}
+
+// renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
+func (s *LocateStage) renderPrompts(subTasks []map[string]interface{}, fileTree string, fileContents map[string]string) (string, string, error) {
+	if s.skill != nil {
+		data := map[string]any{
+			"SubTasks":     subTasks,
+			"FileTree":     truncateFileTree(fileTree),
+			"FileContents": fileContents,
+		}
+		sys, err := s.skill.RenderSystemPrompt(data)
+		if err != nil {
+			return "", "", err
+		}
+		usr, err := s.skill.RenderUserPrompt(data)
+		if err != nil {
+			return "", "", err
+		}
+		return sys, usr, nil
+	}
+	return s.buildSystemPrompt(fileTree, fileContents), s.buildPrompt(subTasks), nil
 }
 
 func (s *LocateStage) buildSystemPrompt(fileTree string, fileContents map[string]string) string {
@@ -188,6 +239,21 @@ func (s *LocateStage) collectFiles(locations []locateEntry) []string {
 		}
 	}
 	return files
+}
+
+func (s *LocateStage) locationsToMaps(entries []locateEntry) []map[string]interface{} {
+	result := make([]map[string]interface{}, 0, len(entries))
+	for _, e := range entries {
+		result = append(result, map[string]interface{}{
+			"task_id":         e.TaskID,
+			"task_title":      e.TaskTitle,
+			"file_path":       e.FilePath,
+			"change_type":     e.ChangeType,
+			"target_function": e.TargetFunc,
+			"reason":          e.Reason,
+		})
+	}
+	return result
 }
 
 func extractSubTasksFromData(data map[string]interface{}) []interface{} {

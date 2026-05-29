@@ -38,7 +38,13 @@ func (s *KnowledgeStage) Process(ctx context.Context, input *StageInput) (*Stage
 	default:
 	}
 
-	if s.ws == nil {
+	// Use the pipeline-specific workspace (sandbox) when available,
+	// falling back to the global workspace.
+	ws := input.Workspace
+	if ws == nil {
+		ws = s.ws
+	}
+	if ws == nil {
 		return nil, fmt.Errorf("knowledge: workspace is nil")
 	}
 
@@ -49,19 +55,19 @@ func (s *KnowledgeStage) Process(ctx context.Context, input *StageInput) (*Stage
 	doc := s.buildKnowledgeDocument(input.UserInput, patterns)
 
 	// Ensure .super-individual directory exists
-	if err := s.ws.MkdirAll(".super-individual"); err != nil {
+	if err := ws.MkdirAll(".super-individual"); err != nil {
 		return nil, fmt.Errorf("knowledge: create directory: %w", err)
 	}
 
 	// Write knowledge file
 	timestamp := time.Now().Format("2006-01-02T15-04-05")
 	knowledgePath := fmt.Sprintf(".super-individual/knowledge-%s.md", timestamp)
-	if err := s.ws.WriteFile(knowledgePath, []byte(doc)); err != nil {
+	if err := ws.WriteFile(knowledgePath, []byte(doc)); err != nil {
 		return nil, fmt.Errorf("knowledge: write file: %w", err)
 	}
 
 	// Also append to the cumulative knowledge file
-	s.appendToCumulativeKnowledge(doc)
+	s.appendToCumulativeKnowledge(ws, doc)
 
 	return &StageOutput{
 		Result:     fmt.Sprintf("Knowledge captured to %s", knowledgePath),
@@ -147,11 +153,11 @@ func (s *KnowledgeStage) buildKnowledgeDocument(userInput string, p *knowledgePa
 	return sb.String()
 }
 
-func (s *KnowledgeStage) appendToCumulativeKnowledge(doc string) {
+func (s *KnowledgeStage) appendToCumulativeKnowledge(ws *workspace.Workspace, doc string) {
 	cumulPath := ".super-individual/knowledge.md"
 
 	var existing string
-	if result, err := s.ws.ReadFile(cumulPath); err == nil {
+	if result, err := ws.ReadFile(cumulPath); err == nil {
 		existing = result.Content
 	}
 
@@ -165,7 +171,7 @@ func (s *KnowledgeStage) appendToCumulativeKnowledge(doc string) {
 		updated = updated[len(updated)-100*1024:]
 	}
 
-	_ = s.ws.WriteFile(cumulPath, []byte(updated))
+	_ = ws.WriteFile(cumulPath, []byte(updated))
 }
 
 func (s *KnowledgeStage) buildSolutionPattern(data map[string]interface{}) string {
