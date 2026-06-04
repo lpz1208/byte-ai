@@ -8,6 +8,7 @@ import {
   ResumePipeline,
   ListPipelines,
   DeletePipeline,
+  AbortPipeline,
   ListWorkspaces,
   CreateWorkspace,
   DeleteWorkspace as DeleteWorkspaceAPI,
@@ -85,6 +86,16 @@ export const pipelineApi = {
       console.log('[PipelineAPI] ✓ Wails DeletePipeline 成功: id=', id)
     } catch (error) {
       console.error('[PipelineAPI] ✗ DeletePipeline 调用失败:', error)
+      throw error
+    }
+  },
+
+  // 中止流水线
+  abort: async (id: string): Promise<void> => {
+    try {
+      await AbortPipeline(id)
+    } catch (error) {
+      console.error('[PipelineAPI] Abort failed:', error)
       throw error
     }
   }

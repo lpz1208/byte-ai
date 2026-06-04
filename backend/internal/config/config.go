@@ -25,11 +25,51 @@ type Config struct {
 	Workspace      WorkspaceConfig            `yaml:"workspace"`
 	Pipeline       PipelineConfig             `yaml:"pipeline"`
 	FixLoop        FixLoopConfig              `yaml:"fix_loop"`
+	Context        ContextConfig              `yaml:"context"`
+	Permission     PermissionConfig           `yaml:"permission"`
 	Style          StyleConfig                `yaml:"style"`
 	Preference     PreferenceConfig           `yaml:"preference"`
 	Adaptive       AdaptiveConfig             `yaml:"adaptive"`
 	Skill          SkillConfig                `yaml:"skill"`
 	Logging        LoggingConfig              `yaml:"logging"`
+}
+
+// ContextConfig controls context window and content size limits for LLM calls.
+type ContextConfig struct {
+	LogPreviewMax   int                `yaml:"log_preview_max"`
+	ContentMax      int                `yaml:"content_max"`
+	FileTreeMax     int                `yaml:"file_tree_max"`
+	LLMResponseMax  int                `yaml:"llm_response_max"`
+	TestOutputMax   int                `yaml:"test_output_max"`
+	SingleFileMax   int                `yaml:"single_file_max"`
+	KeyFilesBudget  int                `yaml:"key_files_budget"`
+	ProjectBudget   int                `yaml:"project_budget"`
+	StyleMax        int                `yaml:"style_max"`
+	DeployDescMax   int                `yaml:"deploy_desc_max"`
+	ReviewStringMax int                `yaml:"review_string_max"`
+	Compaction      CompactionConfig   `yaml:"compaction"`
+}
+
+// CompactionConfig controls automatic context compaction when approaching token limits.
+type CompactionConfig struct {
+	Enabled              bool `yaml:"enabled"`
+	Auto                 bool `yaml:"auto"`
+	Buffer               int  `yaml:"buffer"`
+	ContextWindowOverride int  `yaml:"context_window_override"`
+	TailStages           int  `yaml:"tail_stages"`
+	// PreserveRecentTokens is the token budget for the tail (preserved) section.
+	// When set, overrides the default calculation of min(8000, max(2000, usable*0.25)).
+	PreserveRecentTokens int `yaml:"preserve_recent_tokens"`
+	// PruneToolOutputs enables pruning of large tool output strings from old stage data.
+	PruneToolOutputs bool `yaml:"prune_tool_outputs"`
+	// PruneProtectTokens is the amount of recent content to protect from pruning.
+	PruneProtectTokens int `yaml:"prune_protect_tokens"`
+}
+
+// PermissionConfig controls interactive permission prompting.
+type PermissionConfig struct {
+	Enabled bool `yaml:"enabled"`
+	Timeout int  `yaml:"timeout"`
 }
 
 // ModelConfigForStage returns the effective model config for a given stage name.
@@ -180,6 +220,33 @@ func Default() *Config {
 		FixLoop: FixLoopConfig{
 			Enabled:       true,
 			MaxIterations: 3,
+		},
+		Context: ContextConfig{
+			LogPreviewMax:   200,
+			ContentMax:      4000,
+			FileTreeMax:     4096,
+			LLMResponseMax:  32000,
+			TestOutputMax:   4000,
+			SingleFileMax:   20480,
+			KeyFilesBudget:  30720,
+			ProjectBudget:   102400,
+			StyleMax:        8192,
+			DeployDescMax:   4000,
+			ReviewStringMax: 6000,
+			Compaction: CompactionConfig{
+				Enabled:               true,
+				Auto:                  true,
+				Buffer:                2000,
+				ContextWindowOverride: 0,
+				TailStages:            2,
+				PreserveRecentTokens: 8000,
+				PruneToolOutputs:     true,
+				PruneProtectTokens:   40000,
+			},
+		},
+		Permission: PermissionConfig{
+			Enabled: true,
+			Timeout: 60,
 		},
 		Style: StyleConfig{
 			Enabled:  true,

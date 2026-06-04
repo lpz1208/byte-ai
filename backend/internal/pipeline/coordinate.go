@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"log"
 
 	"github.com/super-individual/backend/internal/config"
 	"github.com/super-individual/backend/internal/llm"
@@ -22,12 +23,14 @@ func NewCoordinateStage(c *llm.Client, ws *workspace.Workspace, cfg *config.Conf
 	return &CoordinateStage{llm: c, ws: ws, cfg: cfg}
 }
 
-func (s *CoordinateStage) Name() string                             { return "coordinate" }
-func (s *CoordinateStage) Type() StageType                          { return StageTypeCoordinate }
-func (s *CoordinateStage) HumanIntervention() *InterventionPoint    { return nil }
+func (s *CoordinateStage) Name() string                          { return "coordinate" }
+func (s *CoordinateStage) Type() StageType                       { return StageTypeCoordinate }
+func (s *CoordinateStage) HumanIntervention() *InterventionPoint { return nil }
 
 // Process performs workspace coordination.
 func (s *CoordinateStage) Process(ctx context.Context, input *StageInput) (*StageOutput, error) {
+	log.Printf("[Coordinate] ====== 工作空间协调阶段开始 ======")
+
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -42,21 +45,33 @@ func (s *CoordinateStage) Process(ctx context.Context, input *StageInput) (*Stag
 	fileTree := ""
 	if ws != nil {
 		if ft, err := ws.FileTree(); err == nil {
-			fileTree = TruncateString(ft, 4000)
+			fileTree = TruncateString(ft, s.cfg.Context.FileTreeMax)
+			log.Printf("[Coordinate] 文件树获取成功: %d 字符", len(fileTree))
 		}
+	}
+
+	// Read project source files for downstream LLM context (20KB budget)
+	projectContext := ""
+	if ws != nil {
+		projectContext = ReadProjectContext(ws, int64(s.cfg.Context.ProjectBudget))
+		log.Printf("[Coordinate] 项目上下文读取完成: %d 字符", len(projectContext))
 	}
 
 	// If there's workspace context from other running pipelines, include it
 	coordinationNote := ""
 	if input.WorkspaceContext != "" {
 		coordinationNote = fmt.Sprintf("\n## 工作空间协调\n%s\n", input.WorkspaceContext)
+		log.Printf("[Coordinate] 检测到其他并行任务，已加入协调上下文")
 	}
 
 	summary := fmt.Sprintf("工作空间协调完成。输入: %s%s", input.UserInput, coordinationNote)
 	data := map[string]interface{}{
 		"file_tree":         fileTree,
 		"workspace_context": input.WorkspaceContext,
+		"project_context":   projectContext,
 	}
+
+	log.Printf("[Coordinate] ====== 工作空间协调阶段完成 ======")
 
 	return &StageOutput{
 		Result:     summary,

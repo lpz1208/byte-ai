@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/super-individual/backend/internal/permission"
 	"github.com/super-individual/backend/internal/workspace"
 )
 
@@ -59,6 +60,20 @@ type StageInput struct {
 	// StreamCallback, if non-nil, is called by streaming-capable stages to emit
 	// incremental text output. The orchestrator wires this to the event bus.
 	StreamCallback func(chunk string)
+
+	// PermHandler, if non-nil, enables interactive permission checks in tools.
+	// When nil, all file operations proceed without prompts (backward compatible).
+	PermHandler *permission.Handler `json:"-"`
+
+	// PipelineID is the unique identifier of the current pipeline execution.
+	// Used by tools to associate permission requests with a pipeline for cascade support.
+	PipelineID string `json:"pipeline_id"`
+
+	// UseAgent indicates whether the generate stage is using ReAct Agent mode.
+	// Downstream stages (e.g., develop) can use this to adjust behavior:
+	// in Agent mode, files are already written by tools so develop only needs
+	// to format; in Standard mode, develop must write generated_files to disk.
+	UseAgent bool `json:"use_agent"`
 }
 
 // TestResults holds the outcome of running tests.

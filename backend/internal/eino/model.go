@@ -232,15 +232,3 @@ func llmResponseToEino(content string) *schema.Message {
 	}
 }
 
-// formatMessagesForLog returns a compact representation for debugging.
-func formatMessagesForLog(msgs []*schema.Message) string {
-	var result string
-	for i, msg := range msgs {
-		content := msg.Content
-		if len(content) > 80 {
-			content = content[:80] + "..."
-		}
-		result += fmt.Sprintf("[%d] %s: %s\n", i, msg.Role, content)
-	}
-	return result
-}

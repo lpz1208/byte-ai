@@ -92,17 +92,17 @@ type knowledgePatterns struct {
 func (s *KnowledgeStage) extractPatterns(data map[string]interface{}) *knowledgePatterns {
 	p := &knowledgePatterns{}
 
-	p.RequirementType = classifyRequirement(extractStringFromData(data, "user_story"))
-	p.Complexity = extractStringFromData(data, "complexity")
+	p.RequirementType = classifyRequirement(ExtractString(data, "user_story"))
+	p.Complexity = ExtractString(data, "complexity")
 
 	// Sub-tasks
 	subTasks := extractSubTasksSlice(data)
 	p.SubTaskCount = len(subTasks)
 
 	// Files modified
-	p.FilesModified = extractStringSliceFromData(data, "file_paths")
+	p.FilesModified = ExtractStringSlice(data, "file_paths")
 	if len(p.FilesModified) == 0 {
-		p.FilesModified = extractStringSliceFromData(data, "success_files")
+		p.FilesModified = ExtractStringSlice(data, "success_files")
 	}
 
 	// Solution pattern: plan -> locate mapping

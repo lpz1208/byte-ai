@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
@@ -53,7 +52,7 @@ func (s *ClarifyStage) HumanIntervention() *InterventionPoint {
 // Process executes the clarification logic.
 func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOutput, error) {
 	log.Printf("[Clarify] ====== 需求分析阶段开始 ======")
-	log.Printf("[Clarify] 用户输入: %s", truncateLog(input.UserInput, 200))
+	log.Printf("[Clarify] 用户输入: %s", TruncateString(input.UserInput, s.cfg.Context.LogPreviewMax))
 
 	select {
 	case <-ctx.Done():
@@ -86,7 +85,7 @@ func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOu
 	// Build prompt data with workspace coordination context if available
 	promptData := map[string]any{
 		"UserInput":       input.UserInput,
-		"FileTree":        truncateFileTree(fileTree),
+		"FileTree":        truncateFileTree(fileTree, s.cfg.Context.FileTreeMax),
 		"KeyFilesContent": keyFilesContent,
 	}
 	if input.WorkspaceContext != "" {
@@ -117,7 +116,7 @@ func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOu
 		return nil, fmt.Errorf("clarify: LLM call failed: %w", err)
 	}
 	log.Printf("[Clarify] LLM 调用完成: 响应长度=%d 字符", len(resp))
-	log.Printf("[Clarify] LLM 响应预览: %s", truncateLog(resp, 300))
+	log.Printf("[Clarify] LLM 响应预览: %s", TruncateString(resp, s.cfg.Context.LogPreviewMax))
 
 	// 解析结果
 	log.Printf("[Clarify] 开始解析 LLM 响应")
@@ -132,10 +131,14 @@ func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOu
 	complexity, _ := data["complexity"].(string)
 
 	log.Printf("[Clarify] 解析完成: user_story=%s, complexity=%s, questions=%d, requires_human=%v",
-		truncateLog(fmt.Sprintf("%v", data["user_story"]), 100), complexity, len(questions), requiresHuman)
+		TruncateString(fmt.Sprintf("%v", data["user_story"]), s.cfg.Context.LogPreviewMax), complexity, len(questions), requiresHuman)
 	log.Printf("[Clarify] ====== 需求分析阶段结束 ======")
 
 	result := fmt.Sprintf("需求分析完成: %v", data["user_story"])
+	// Pass file tree and key files content to downstream stages
+	data["file_tree"] = truncateFileTree(fileTree, s.cfg.Context.FileTreeMax)
+	data["key_files_content"] = keyFilesContent
+
 	return &StageOutput{
 		Result:              result,
 		Data:                data,
@@ -163,7 +166,7 @@ func (s *ClarifyStage) resumeWithAnswers(ctx context.Context, input *StageInput,
 
 	tplData := map[string]any{
 		"UserInput":       input.UserInput,
-		"FileTree":        truncateFileTree(fileTree),
+		"FileTree":        truncateFileTree(fileTree, s.cfg.Context.FileTreeMax),
 		"KeyFilesContent": keyFilesContent,
 		"Questions":       fmt.Sprintf("%v", extractPrevQuestions(input.StageData)),
 		"Answers":         answers,
@@ -203,6 +206,9 @@ func (s *ClarifyStage) resumeWithAnswers(ctx context.Context, input *StageInput,
 	}
 
 	data["questions"] = []string{}
+	// Pass file tree and key files content to downstream stages
+	data["file_tree"] = truncateFileTree(fileTree, s.cfg.Context.FileTreeMax)
+	data["key_files_content"] = keyFilesContent
 
 	return &StageOutput{
 		Result:              fmt.Sprintf("需求分析完成（含回答）: %v", data["user_story"]),
@@ -239,11 +245,11 @@ func (s *ClarifyStage) renderPrompts(data map[string]any) (string, string, error
 	return s.buildSystemPromptWithFileTree(fileTree, keyFiles), s.buildInitialPrompt(data["UserInput"].(string)), nil
 }
 
-func truncateFileTree(fileTree string) string {
+func truncateFileTree(fileTree string, maxLen int) string {
 	if fileTree == "" {
 		return ""
 	}
-	return TruncateString(fileTree, 4000)
+	return TruncateString(fileTree, maxLen)
 }
 
 // Fallback methods used when no skill is loaded.
@@ -272,7 +278,7 @@ func (s *ClarifyStage) buildSystemPromptWithFileTree(fileTree, keyFilesContent s
 	if fileTree != "" {
 		base += "## 项目文件结构\n"
 		base += "```\n"
-		base += truncateFileTree(fileTree)
+		base += truncateFileTree(fileTree, s.cfg.Context.FileTreeMax)
 		base += "\n```\n\n"
 		base += "请结合文件结构准确识别 affected_areas。\n\n"
 	}
@@ -293,11 +299,6 @@ func (s *ClarifyStage) buildInitialPrompt(userInput string) string {
 
 
 func (s *ClarifyStage) parseClarification(raw string) (map[string]interface{}, error) {
-	jsonStr := ExtractJSON(raw)
-	if jsonStr == "" {
-		return nil, fmt.Errorf("no JSON found in LLM response")
-	}
-
 	var parsed struct {
 		UserStory          string   `json:"user_story"`
 		AcceptanceCriteria []string `json:"acceptance_criteria"`
@@ -306,8 +307,8 @@ func (s *ClarifyStage) parseClarification(raw string) (map[string]interface{}, e
 		Complexity         string   `json:"complexity"`
 	}
 
-	if err := json.Unmarshal([]byte(jsonStr), &parsed); err != nil {
-		return nil, fmt.Errorf("invalid JSON: %w", err)
+	if err := ParseJSONRobust(raw, &parsed); err != nil {
+		return nil, err
 	}
 
 	switch parsed.Complexity {
@@ -395,7 +396,7 @@ func (s *ClarifyStage) readKeyFiles(ws *workspace.Workspace, fileTree string) st
 	}
 
 	// Read found key files (up to 8KB total)
-	var budget int64 = 8192
+	var budget int64 = int64(s.cfg.Context.KeyFilesBudget)
 	var totalSize int64
 	var result strings.Builder
 	var foundFiles []string
@@ -414,7 +415,7 @@ func (s *ClarifyStage) readKeyFiles(ws *workspace.Workspace, fileTree string) st
 
 				totalSize += contentSize
 				foundFiles = append(foundFiles, path)
-				result.WriteString(fmt.Sprintf("### %s\n```\n%s\n```\n\n", path, TruncateString(readResult.Content, 2000)))
+				result.WriteString(fmt.Sprintf("### %s\n```\n%s\n```\n\n", path, TruncateString(readResult.Content, s.cfg.Context.SingleFileMax)))
 			}
 		}
 
@@ -430,12 +431,4 @@ func (s *ClarifyStage) readKeyFiles(ws *workspace.Workspace, fileTree string) st
 	}
 
 	return result.String()
-}
-
-// truncateLog truncates a string for safe logging.
-func truncateLog(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen] + "..."
 }

@@ -53,7 +53,7 @@ func (s *LocateStage) Process(ctx context.Context, input *StageInput) (*StageOut
 	}
 
 	// Extract sub-tasks from plan stage
-	subTasks := s.extractSubTasks(input.StageData)
+	subTasks := ExtractSubTaskMaps(input.StageData)
 	if len(subTasks) == 0 {
 		log.Printf("[Locate] 未找到子任务，跳过")
 		return &StageOutput{
@@ -65,27 +65,35 @@ func (s *LocateStage) Process(ctx context.Context, input *StageInput) (*StageOut
 
 	log.Printf("[Locate] 找到 %d 个子任务", len(subTasks))
 
+	// Build workspace context (sandbox first, fallback to global)
+	ws := input.Workspace
+	if ws == nil {
+		ws = s.ws
+	}
+
 	// Build file tree context
 	fileTree := ""
-	if s.ws != nil {
-		if ft, err := s.ws.FileTree(); err == nil {
+	if ws != nil {
+		if ft, err := ws.FileTree(); err == nil {
 			fileTree = ft
 		}
 	}
 
 	// Read relevant file contents for context
-	filePaths := extractStringSliceFromData(input.StageData, "file_paths")
+	filePaths := ExtractStringSlice(input.StageData, "file_paths")
 	fileContents := make(map[string]string)
-	if s.ws != nil && len(filePaths) > 0 {
-		fileContents = ReadOriginalFiles(s.ws, filePaths, 20480)
+	if ws != nil && len(filePaths) > 0 {
+		fileContents = ReadOriginalFiles(ws, filePaths, 20480)
 		log.Printf("[Locate] 读取了 %d 个文件内容", len(fileContents))
 	}
 
-	systemPrompt, prompt, err := s.renderPrompts(subTasks, fileTree, fileContents)
+	systemPrompt, prompt, err := s.renderPrompts(subTasks, fileTree, fileContents, input)
 	if err != nil {
 		log.Printf("[Locate] 渲染提示词失败: %v", err)
 		return nil, fmt.Errorf("locate: render prompts: %w", err)
 	}
+
+	systemPrompt = InjectCompactionContext(systemPrompt, input.StageData)
 
 	log.Printf("[Locate] 提示词准备完成: system_len=%d, user_len=%d", len(systemPrompt), len(prompt))
 	log.Printf("[Locate] ====== 开始调用 LLM ======")
@@ -122,12 +130,13 @@ type locateEntry struct {
 }
 
 // renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
-func (s *LocateStage) renderPrompts(subTasks []map[string]interface{}, fileTree string, fileContents map[string]string) (string, string, error) {
+func (s *LocateStage) renderPrompts(subTasks []map[string]interface{}, fileTree string, fileContents map[string]string, input *StageInput) (string, string, error) {
 	if s.skill != nil {
 		data := map[string]any{
-			"SubTasks":     subTasks,
-			"FileTree":     truncateFileTree(fileTree),
-			"FileContents": fileContents,
+			"SubTasks":          subTasks,
+			"FileTree":          truncateFileTree(fileTree, s.cfg.Context.FileTreeMax),
+			"FileContents":      fileContents,
+			"CompactionContext": ExtractString(input.StageData, "_compaction_context"),
 		}
 		sys, err := s.skill.RenderSystemPrompt(data)
 		if err != nil {
@@ -151,14 +160,14 @@ func (s *LocateStage) buildSystemPrompt(fileTree string, fileContents map[string
 
 	if fileTree != "" {
 		sb.WriteString("## Project Files\n```\n")
-		sb.WriteString(TruncateString(fileTree, 6000))
+		sb.WriteString(TruncateString(fileTree, s.cfg.Context.FileTreeMax))
 		sb.WriteString("\n```\n\n")
 	}
 
 	if len(fileContents) > 0 {
 		sb.WriteString("## Relevant File Contents\n")
 		for path, content := range fileContents {
-			sb.WriteString(fmt.Sprintf("### %s\n```\n%s\n```\n\n", path, TruncateString(content, 3000)))
+			sb.WriteString(fmt.Sprintf("### %s\n```\n%s\n```\n\n", path, TruncateString(content, s.cfg.Context.ContentMax)))
 		}
 	}
 
@@ -202,14 +211,7 @@ func (s *LocateStage) buildPrompt(subTasks []map[string]interface{}) string {
 }
 
 func (s *LocateStage) extractSubTasks(data map[string]interface{}) []map[string]interface{} {
-	raw := extractSubTasksFromData(data)
-	var tasks []map[string]interface{}
-	for _, t := range raw {
-		if m, ok := t.(map[string]interface{}); ok {
-			tasks = append(tasks, m)
-		}
-	}
-	return tasks
+	return ExtractSubTaskMaps(data)
 }
 
 func (s *LocateStage) parseLocations(raw string) []locateEntry {
@@ -256,17 +258,3 @@ func (s *LocateStage) locationsToMaps(entries []locateEntry) []map[string]interf
 	return result
 }
 
-func extractSubTasksFromData(data map[string]interface{}) []interface{} {
-	if data == nil {
-		return nil
-	}
-	raw, ok := data["sub_tasks"]
-	if !ok {
-		return nil
-	}
-	tasks, ok := raw.([]interface{})
-	if !ok {
-		return nil
-	}
-	return tasks
-}

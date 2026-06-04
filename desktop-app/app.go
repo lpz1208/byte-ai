@@ -191,6 +191,21 @@ func (a *App) DeletePipeline(id string) error {
 	return nil
 }
 
+// AbortPipeline 中止运行中的流水线
+// id: 流水线ID
+// 调用后端 POST /api/pipeline/abort/:id 接口
+func (a *App) AbortPipeline(id string) error {
+	log.Printf("[App] AbortPipeline: id=%s", id)
+
+	err := a.doRequest("POST", "/api/pipeline/abort/"+id, nil, nil)
+	if err != nil {
+		return fmt.Errorf("中止流水线失败: %w", err)
+	}
+
+	log.Printf("[App] ✓ 流水线已中止: id=%s", id)
+	return nil
+}
+
 // ==================== Workspace API 方法 ====================
 
 // ListWorkspaces 列出工作空间

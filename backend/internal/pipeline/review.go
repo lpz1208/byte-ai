@@ -54,9 +54,27 @@ func (s *ReviewStage) Process(ctx context.Context, input *StageInput) (*StageOut
 
 	// Collect generated code and test results
 	generatedFiles := extractGeneratedFilesFromData(input.StageData)
-	testResults := extractTestResultsSummary(input.StageData)
+	testResults := extractTestResultsSummary(input.StageData, s.cfg.Context.ReviewStringMax)
 
-	log.Printf("[Review] 待审查文件: %d, 测试结果: %s", len(generatedFiles), truncateLogStr(testResults, 100))
+	// If no generated_files from the pipeline, try reading actual files from workspace
+	// (e.g. for tasks like "summarize this project" where no code was modified)
+	if len(generatedFiles) == 0 {
+		ws := input.Workspace
+		if ws == nil {
+			ws = s.ws
+		}
+		if ws != nil {
+			projectContext := ReadProjectContext(ws, 20480)
+			if projectContext != "" {
+				// Build a synthetic generated_files map from project context
+				generatedFiles = map[string]string{
+					"project_context": projectContext,
+				}
+			}
+		}
+	}
+
+	log.Printf("[Review] 待审查文件: %d, 测试结果: %s", len(generatedFiles), TruncateString(testResults, s.cfg.Context.LogPreviewMax))
 
 	if len(generatedFiles) == 0 {
 		log.Printf("[Review] 没有文件需要审查，跳过")
@@ -67,11 +85,13 @@ func (s *ReviewStage) Process(ctx context.Context, input *StageInput) (*StageOut
 		}, nil
 	}
 
-	systemPrompt, prompt, err := s.renderPrompts(generatedFiles, testResults)
+	systemPrompt, prompt, err := s.renderPrompts(generatedFiles, testResults, input)
 	if err != nil {
 		log.Printf("[Review] 渲染提示词失败: %v", err)
 		return nil, fmt.Errorf("review: render prompts: %w", err)
 	}
+
+	systemPrompt = InjectCompactionContext(systemPrompt, input.StageData)
 
 	log.Printf("[Review] 提示词准备完成: system_len=%d, user_len=%d", len(systemPrompt), len(prompt))
 	log.Printf("[Review] ====== 开始调用 LLM ======")
@@ -107,11 +127,12 @@ func (s *ReviewStage) Process(ctx context.Context, input *StageInput) (*StageOut
 }
 
 // renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
-func (s *ReviewStage) renderPrompts(files map[string]string, testSummary string) (string, string, error) {
+func (s *ReviewStage) renderPrompts(files map[string]string, testSummary string, input *StageInput) (string, string, error) {
 	if s.skill != nil {
 		data := map[string]any{
-			"Files":       files,
-			"TestSummary": testSummary,
+			"Files":             files,
+			"TestSummary":       testSummary,
+			"CompactionContext": ExtractString(input.StageData, "_compaction_context"),
 		}
 		sys, err := s.skill.RenderSystemPrompt(data)
 		if err != nil {
@@ -179,7 +200,7 @@ func (s *ReviewStage) parseReviewOutput(raw string) map[string]interface{} {
 
 	if err := json.Unmarshal([]byte(jsonStr), &parsed); err != nil {
 		return map[string]interface{}{
-			"summary":  TruncateString(raw, 500),
+			"summary":  TruncateString(raw, s.cfg.Context.ContentMax),
 			"score":    float32(0.7),
 			"issues":   []interface{}{},
 			"approved": true,
@@ -229,7 +250,7 @@ func extractGeneratedFilesFromData(data map[string]interface{}) map[string]strin
 	}
 }
 
-func extractTestResultsSummary(data map[string]interface{}) string {
+func extractTestResultsSummary(data map[string]interface{}, maxLen int) string {
 	if data == nil {
 		return ""
 	}
@@ -241,7 +262,7 @@ func extractTestResultsSummary(data map[string]interface{}) string {
 	if !ok {
 		return fmt.Sprintf("%v", raw)
 	}
-	return TruncateString(str, 2000)
+	return TruncateString(str, maxLen)
 }
 
 func fileExtension(path string) string {

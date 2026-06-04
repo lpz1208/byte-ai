@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "skills": {
+    "ncm-cli-setup": {
+      "source": "NetEase/skills",
+      "sourceType": "github",
+      "skillPath": "ncm-cli-setup/SKILL.md",
+      "computedHash": "6797aad5dc43767d4a5f5d90148df3481cfcb04179bbf32d3326e67b35e490da"
+    },
+    "netease-music-assistant": {
+      "source": "NetEase/skills",
+      "sourceType": "github",
+      "skillPath": "netease-music-assistvant/SKILL.md",
+      "computedHash": "6b8fe3f1de47c027e4e73381977af73cf50ee6d801d405d2917719664036bb60"
+    },
+    "netease-music-cli": {
+      "source": "NetEase/skills",
+      "sourceType": "github",
+      "skillPath": "netease-music-cli/SKILL.md",
+      "computedHash": "80ac2f1803bcb0f210d616efd73c416cc59294d2e432b471146bc919ba806c8f"
+    }
+  }
+}

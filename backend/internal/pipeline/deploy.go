@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"os/exec"
 	"strings"
 
@@ -38,6 +39,8 @@ func (s *DeployStage) HumanIntervention() *InterventionPoint {
 
 // Process executes the deploy stage.
 func (s *DeployStage) Process(ctx context.Context, input *StageInput) (*StageOutput, error) {
+	log.Printf("[Deploy] ====== 部署阶段开始 ======")
+
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -56,32 +59,44 @@ func (s *DeployStage) Process(ctx context.Context, input *StageInput) (*StageOut
 		return nil, fmt.Errorf("deploy: no working directory")
 	}
 
+	log.Printf("[Deploy] 工作目录: %s", workingDir)
+
 	// Collect modified files from develop stage
-	modifiedFiles := extractStringSliceFromData(input.StageData, "success_files")
+	modifiedFiles := ExtractStringSlice(input.StageData, "success_files")
 	if len(modifiedFiles) == 0 {
-		modifiedFiles = extractStringSliceFromData(input.StageData, "file_paths")
+		modifiedFiles = ExtractStringSlice(input.StageData, "file_paths")
 	}
 
+	log.Printf("[Deploy] 待部署文件: %d 个", len(modifiedFiles))
+
 	// Step 1: Create a stash as rollback point
+	log.Printf("[Deploy] 创建 git stash 回滚点...")
 	_, _ = s.runGit(workingDir, "stash", "push", "-m", "super-individual-rollback")
 
 	// Step 2: Stage modified files
+	log.Printf("[Deploy] 暂存文件到 git...")
 	var stagedFiles []string
 	for _, f := range modifiedFiles {
 		if err := s.runGitCheck(workingDir, "add", f); err == nil {
 			stagedFiles = append(stagedFiles, f)
+		} else {
+			log.Printf("[Deploy] ⚠ 暂存失败: %s (%v)", f, err)
 		}
 	}
+	log.Printf("[Deploy] 成功暂存 %d/%d 个文件", len(stagedFiles), len(modifiedFiles))
 
 	// Step 3: Show git status
 	statusOutput, _ := s.runGit(workingDir, "status", "--short")
+	log.Printf("[Deploy] Git 状态: %s", strings.TrimSpace(statusOutput))
 
 	// Step 4: Show diff stat
 	diffStat, _ := s.runGit(workingDir, "diff", "--stat", "--cached")
+	log.Printf("[Deploy] 变更统计: %s", strings.TrimSpace(diffStat))
 
 	// Step 5: Generate commit message from requirement
-	requirement := extractStringFromData(input.StageData, "user_story")
+	requirement := ExtractString(input.StageData, "user_story")
 	commitMsg := s.generateCommitMessage(requirement, stagedFiles)
+	log.Printf("[Deploy] 生成提交信息: %s", strings.Split(commitMsg, "\n")[0])
 
 	data := map[string]interface{}{
 		"staged_files":   stagedFiles,
@@ -90,6 +105,8 @@ func (s *DeployStage) Process(ctx context.Context, input *StageInput) (*StageOut
 		"commit_message": commitMsg,
 		"rollback_point": "super-individual-rollback stash created",
 	}
+
+	log.Printf("[Deploy] ====== 部署准备完成: %d 个文件已暂存，等待审批 ======", len(stagedFiles))
 
 	return &StageOutput{
 		Result:              fmt.Sprintf("Staged %d files for commit. Ready for deploy approval.", len(stagedFiles)),
@@ -109,7 +126,7 @@ func (s *DeployStage) generateCommitMessage(requirement string, files []string) 
 	// Clean up the requirement
 	requirement = strings.TrimSpace(requirement)
 	if len(requirement) > 100 {
-		requirement = requirement[:97] + "..."
+		requirement = TruncateString(requirement, s.cfg.Context.DeployDescMax)
 	}
 
 	var sb strings.Builder

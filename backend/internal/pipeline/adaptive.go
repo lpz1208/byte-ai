@@ -9,14 +9,15 @@ const (
 )
 
 // complexityStages maps each complexity level to the stages that should run.
-// Trivial:  3 stages  - clarify -> generate -> develop
-// Simple:   5 stages  - clarify -> plan -> generate -> develop -> test
-// Normal:   7 stages  - clarify -> design -> plan -> locate -> generate -> develop -> test
+// Trivial:  lightweight planning, then still run post-write stages so the
+// pipeline can test/review/deploy/capture knowledge instead of stopping at develop.
+// Simple:   8 stages  - clarify -> plan -> generate -> develop -> test -> review -> deploy -> knowledge
+// Normal:  10 stages  - clarify -> design -> plan -> locate -> generate -> develop -> test -> review -> deploy -> knowledge
 // Complex: all 10 stages
 var complexityStages = map[string][]string{
-	ComplexityTrivial: {"clarify", "generate", "develop"},
-	ComplexitySimple:  {"clarify", "plan", "generate", "develop", "test"},
-	ComplexityNormal:  {"clarify", "design", "plan", "locate", "generate", "develop", "test"},
+	ComplexityTrivial: {"clarify", "generate", "develop", "test", "review", "deploy", "knowledge"},
+	ComplexitySimple:  {"clarify", "plan", "generate", "develop", "test", "review", "deploy", "knowledge"},
+	ComplexityNormal:  {"clarify", "design", "plan", "locate", "generate", "develop", "test", "review", "deploy", "knowledge"},
 	ComplexityComplex: StageNames(),
 }
 

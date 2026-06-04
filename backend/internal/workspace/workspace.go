@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/super-individual/backend/internal/filetype"
 )
 
 const (
@@ -61,6 +63,7 @@ type Workspace struct {
 	root    string
 	ignore  map[string]bool
 	maxSize int64
+	checker *Checker // permission rule evaluator (may be nil)
 }
 
 // Root returns the absolute path of the workspace root directory.
@@ -109,6 +112,20 @@ func (w *Workspace) SetMaxSize(max int64) {
 // RootPath returns the absolute root path of the workspace.
 func (w *Workspace) RootPath() string {
 	return w.root
+}
+
+// PermissionChecker returns the permission checker for this workspace.
+// If no checker is set, returns a default checker that allows everything.
+func (w *Workspace) PermissionChecker() *Checker {
+	if w.checker == nil {
+		w.checker = NewChecker(w.root, nil, ActionAllow)
+	}
+	return w.checker
+}
+
+// SetPermissionChecker sets the permission checker for this workspace.
+func (w *Workspace) SetPermissionChecker(c *Checker) {
+	w.checker = c
 }
 
 // SafePath validates and returns the absolute path for a relative path within the workspace.
@@ -237,9 +254,22 @@ func (w *Workspace) ReadFile(relPath string) (*ReadResult, error) {
 		return nil, fmt.Errorf("failed to read file %q: %w", relPath, err)
 	}
 
+	// Binary file detection via content sampling
+	if filetype.IsBinaryContent(data) {
+		return &ReadResult{
+			Path:    relPath,
+			Content: "[binary file]",
+			Size:    info.Size(),
+		}, nil
+	}
+
+	// BOM handling: strip UTF-8 BOM if present
+	content := string(data)
+	_, cleanContent := filetype.SplitBOM(content)
+
 	return &ReadResult{
 		Path:    relPath,
-		Content: string(data),
+		Content: cleanContent,
 		Size:    info.Size(),
 	}, nil
 }
@@ -256,6 +286,11 @@ func (w *Workspace) WriteFile(relPath string, content []byte) error {
 	dir := filepath.Dir(absPath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("failed to create directories for %q: %w", relPath, err)
+	}
+
+	// Preserve BOM: if the existing file has a UTF-8 BOM, keep it
+	if filetype.HasBOM(absPath) {
+		content = []byte(filetype.JoinBOM(string(content), true))
 	}
 
 	// Write to a temporary file first, then rename for atomicity

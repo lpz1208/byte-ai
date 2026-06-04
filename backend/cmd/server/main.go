@@ -72,7 +72,7 @@ func main() {
 
 	// 打印 LLM 配置信息（隐藏 API Key 的主要部分）
 	if cfg.Model.APIKey != "" {
-		maskedKey := "***" + cfg.Model.APIKey[len(cfg.Model.APIKey)-8:]
+		maskedKey := maskAPIKey(cfg.Model.APIKey)
 		// 检测 provider 类型
 		provider := "unknown"
 		if strings.Contains(cfg.Model.BaseURL, "bigmodel") {
@@ -130,4 +130,12 @@ func main() {
 
 	log.Println("[Main] server stopped")
 	fmt.Println("Goodbye!")
+}
+
+// maskAPIKey safely masks an API key for logging, showing only the last 8 chars.
+func maskAPIKey(key string) string {
+	if len(key) <= 8 {
+		return "***<too short>"
+	}
+	return "***" + key[len(key)-8:]
 }

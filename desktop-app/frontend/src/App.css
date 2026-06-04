@@ -315,7 +315,16 @@ html, body {
 }
 
 .step.pending {
+  background: rgba(107, 114, 128, 0.15);
+  color: #6b7280;
   cursor: default;
+}
+
+.step.skipped {
+  background: rgba(209, 213, 219, 0.08);
+  color: #ccc;
+  cursor: default;
+  pointer-events: none;
 }
 
 .step-arrow {

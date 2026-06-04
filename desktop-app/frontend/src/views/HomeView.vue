@@ -47,7 +47,6 @@ async function handleSend() {
   if (!quickInput.value.trim() || sending.value) return
   sending.value = true
   try {
-    // Use selected workspace, or fall back to the first available workspace
     let wsId = wsStore.currentWorkspaceId
     if (!wsId && wsStore.workspaces.length > 0) {
       wsId = wsStore.workspaces[0].id

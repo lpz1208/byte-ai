@@ -24,6 +24,14 @@ export const usePipelineStore = defineStore('pipeline', () => {
     if (!p.stage_outputs) (p as any).stage_outputs = {}
   }
 
+  function completedOutput(stage: string, data?: any) {
+    return data || {
+      result: `${stage} completed`,
+      data: { completed_without_output: true },
+      confidence: 1
+    }
+  }
+
   // ---- SSE event handling ----
 
   function handleEvent(event: PipelineEvent) {
@@ -54,8 +62,8 @@ export const usePipelineStore = defineStore('pipeline', () => {
         break
 
       case 'stage_complete':
-        if (event.stage && event.data) {
-          p.stage_outputs[event.stage] = event.data
+        if (event.stage) {
+          p.stage_outputs[event.stage] = completedOutput(event.stage, event.data)
         }
         if (event.stage) {
           delete streamingText.value[id + ':' + event.stage]
@@ -94,7 +102,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
         if (data.stage_outputs && typeof data.stage_outputs === 'object') {
           for (const [name, output] of Object.entries(data.stage_outputs)) {
             if (!p.stage_outputs[name]) {
-              p.stage_outputs[name] = output as any
+              p.stage_outputs[name] = completedOutput(name, output)
             }
           }
         }
@@ -132,11 +140,37 @@ export const usePipelineStore = defineStore('pipeline', () => {
     return pipelines.value[id]
   }
 
+  // mergeSummary safely merges a pipeline summary (from list API) into the store.
+  // The list API does NOT return stage_outputs, so we must preserve existing
+  // stage_outputs when the store already has full pipeline data.
+  function mergeSummary(summary: Pipeline) {
+    const existing = pipelines.value[summary.id]
+    if (existing && existing.stage_outputs && Object.keys(existing.stage_outputs).length > 0) {
+      // Save the full stage_outputs before Object.assign overwrites it
+      const savedOutputs = existing.stage_outputs
+      Object.assign(existing, summary)
+      // Restore stage_outputs — the list API never returns it
+      existing.stage_outputs = savedOutputs
+    } else {
+      pipelines.value[summary.id] = summary
+    }
+  }
+
   async function loadPipelines() {
     try {
       const list = await pipelineApi.list()
       const map: Record<string, Pipeline> = {}
-      for (const p of list) map[p.id] = p
+      for (const p of list) {
+        const existing = pipelines.value[p.id]
+        if (existing && existing.stage_outputs && Object.keys(existing.stage_outputs).length > 0) {
+          const savedOutputs = existing.stage_outputs
+          Object.assign(existing, p)
+          existing.stage_outputs = savedOutputs
+          map[p.id] = existing
+        } else {
+          map[p.id] = p
+        }
+      }
       pipelines.value = map
     } catch (err) {
       console.error('[PipelineStore] loadPipelines failed:', err)
@@ -146,7 +180,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
   async function loadPipelinesByWorkspace(workspaceId: string) {
     try {
       const list = await pipelineApi.list(workspaceId)
-      for (const p of list) pipelines.value[p.id] = p
+      for (const p of list) mergeSummary(p)
     } catch (err) {
       console.error('[PipelineStore] loadPipelinesByWorkspace failed:', err)
     }
@@ -170,6 +204,14 @@ export const usePipelineStore = defineStore('pipeline', () => {
     await pipelineApi.delete(id)
     delete pipelines.value[id]
     if (currentPipelineId.value === id) currentPipelineId.value = null
+  }
+
+  async function abortPipeline(id?: string) {
+    const pid = id || currentPipelineId.value
+    if (!pid) return
+    await pipelineApi.abort(pid)
+    // Refresh to get the aborted status
+    await refreshPipeline(pid)
   }
 
   // ---- Event client lifecycle ----
@@ -198,7 +240,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
     currentPipeline, isRunning, isPaused, isCompleted, isFailed,
     startPipeline, refreshPipeline, loadPipelines, loadPipelinesByWorkspace,
     getPipelinesForWorkspace,
-    injectInput, resumePipeline, deletePipeline,
+    injectInput, resumePipeline, deletePipeline, abortPipeline,
     connectEventClient, disconnectEventClient, clearEvents,
     setCurrentPipeline
   }

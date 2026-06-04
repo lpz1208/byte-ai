@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/super-individual/backend/internal/orchestrator"
+	"github.com/super-individual/backend/internal/permission"
 	"github.com/super-individual/backend/internal/pipeline"
 	"github.com/super-individual/backend/internal/wsmanager"
 )
@@ -71,6 +72,8 @@ func (r *Router) setupRoutes() {
 			pipeline.POST("/resume/:id", r.resumePipeline)
 			pipeline.GET("/list", r.listPipelines)
 			pipeline.DELETE("/:id", r.deletePipeline)
+			pipeline.POST("/abort/:id", r.abortPipeline)
+			pipeline.POST("/permission", r.resolvePermission)
 				pipeline.GET("/stream/:id", r.streamPipeline)
 		}
 
@@ -269,6 +272,20 @@ func (r *Router) deletePipeline(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 
+// abortPipeline cancels a running pipeline and marks it as aborted.
+func (r *Router) abortPipeline(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "pipeline id is required"})
+		return
+	}
+	if err := r.orchestrator.Abort(id); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "aborted"})
+}
+
 // listWorkspaceFiles returns the file tree for a pipeline's sandbox.
 func (r *Router) listWorkspaceFiles(c *gin.Context) {
 	id := c.Param("id")
@@ -428,6 +445,31 @@ func (r *Router) chatHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"reply": reply,
 	})
+}
+
+// resolvePermission handles user responses to permission requests from the AI agent.
+// The frontend calls this after displaying a confirmation dialog.
+func (r *Router) resolvePermission(c *gin.Context) {
+	var req struct {
+		RequestID string `json:"request_id" binding:"required"`
+		Action    string `json:"action" binding:"required"` // "allow_once", "allow_always", "deny"
+		Message   string `json:"message,omitempty"`         // user feedback when denying
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	if err := r.orchestrator.ResolvePermission(&permission.Response{
+		RequestID: req.RequestID,
+		Action:    req.Action,
+		Message:   req.Message,
+	}); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 
 // streamPipeline handles SSE streaming for a specific pipeline.

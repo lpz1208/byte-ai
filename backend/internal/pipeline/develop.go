@@ -3,15 +3,20 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"log"
+	"path/filepath"
 	"strings"
 
 	"github.com/super-individual/backend/internal/config"
+	"github.com/super-individual/backend/internal/format"
 	"github.com/super-individual/backend/internal/llm"
 	"github.com/super-individual/backend/internal/workspace"
 )
 
 // DevelopStage materializes generated code into the workspace filesystem.
-// It supports both full-file writes and diff application.
+// It intentionally does not run build/test validation; executable checks belong
+// to the dedicated test/review stages, where failures can be shown to the LLM
+// or the user without blocking file write-back.
 type DevelopStage struct {
 	llm *llm.Client
 	ws  *workspace.Workspace
@@ -26,19 +31,22 @@ func NewDevelopStage(c *llm.Client, ws *workspace.Workspace, cfg *config.Config)
 func (s *DevelopStage) Name() string    { return "develop" }
 func (s *DevelopStage) Type() StageType { return StageTypeDevelop }
 func (s *DevelopStage) HumanIntervention() *InterventionPoint {
-	return nil // develop is automatic
+	return nil
 }
 
-// Process executes the develop stage, writing generated files to disk.
+// Process writes generated files to disk and formats them.
+// In Agent mode (UseAgent=true), the ReAct Agent has already written files
+// via tools, so we only format them. In Standard mode, we write the
+// generated_files from the generate stage output.
 func (s *DevelopStage) Process(ctx context.Context, input *StageInput) (*StageOutput, error) {
+	log.Printf("[Develop] ====== develop stage start ======")
+
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	default:
 	}
 
-	// Use the pipeline-specific workspace (sandbox) when available,
-	// falling back to the global workspace.
 	ws := input.Workspace
 	if ws == nil {
 		ws = s.ws
@@ -47,56 +55,100 @@ func (s *DevelopStage) Process(ctx context.Context, input *StageInput) (*StageOu
 		return nil, fmt.Errorf("develop: workspace is nil")
 	}
 
-	// Extract generated files from the generate stage
-	generatedFiles := s.extractGeneratedFiles(input.StageData)
-	if len(generatedFiles) == 0 {
-		return nil, fmt.Errorf("develop: no generated files found in stage data")
-	}
-
 	var successFiles []string
 	var failureFiles []string
 	var errorMessages []string
 
-	// Process each file
-	for path, content := range generatedFiles {
-		if strings.TrimSpace(content) == "" {
-			failureFiles = append(failureFiles, path)
-			errorMessages = append(errorMessages, fmt.Sprintf("%s: empty content", path))
-			continue
-		}
-
-		// Check if this is a diff
-		if isDiffContent(content) {
-			err := s.applyDiff(ws, path, content)
-			if err != nil {
-				// Fall back to full file write
-				if writeErr := ws.WriteFile(path, []byte(content)); writeErr != nil {
-					failureFiles = append(failureFiles, path)
-					errorMessages = append(errorMessages, fmt.Sprintf("%s: diff apply failed: %v, write fallback failed: %v", path, err, writeErr))
+	if input.UseAgent {
+		// ── Agent mode: files already written by tools, only format ──
+		agentWritten := extractAgentWrittenFiles(input.StageData)
+		if len(agentWritten) > 0 {
+			log.Printf("[Develop] Agent mode: formatting %d tool-written files", len(agentWritten))
+			for _, path := range agentWritten {
+				absPath := getAbsPath(ws, path)
+				format.File(absPath)
+				successFiles = append(successFiles, path)
+			}
+		} else {
+			// Fallback: if agent_written_files is empty, fall through to
+			// extracting from generated_files (agent may have produced text output).
+			log.Printf("[Develop] Agent mode: no agent_written_files, checking generated_files")
+			generatedFiles := s.extractGeneratedFiles(input.StageData)
+			for path, content := range generatedFiles {
+				if strings.TrimSpace(content) == "" {
 					continue
 				}
+				if err := ws.WriteFile(path, []byte(content)); err != nil {
+					failureFiles = append(failureFiles, path)
+					errorMessages = append(errorMessages, fmt.Sprintf("%s: %v", path, err))
+					continue
+				}
+				successFiles = append(successFiles, path)
 			}
-			successFiles = append(successFiles, path)
-		} else {
-			// Full file write
+			for _, path := range successFiles {
+				format.File(getAbsPath(ws, path))
+			}
+		}
+	} else {
+		// ── Standard mode: write generated_files from generate stage ──
+		generatedFiles := s.extractGeneratedFiles(input.StageData)
+		if len(generatedFiles) == 0 {
+			return nil, fmt.Errorf("develop: no generated files found in stage data")
+		}
+
+		log.Printf("[Develop] Standard mode: writing %d files", len(generatedFiles))
+
+		for path, content := range generatedFiles {
+			if strings.TrimSpace(content) == "" {
+				failureFiles = append(failureFiles, path)
+				errorMessages = append(errorMessages, fmt.Sprintf("%s: empty content", path))
+				log.Printf("[Develop] skip empty file: %s", path)
+				continue
+			}
+
+			if isDiffContent(content) {
+				log.Printf("[Develop] applying diff: %s (%d bytes)", path, len(content))
+				if err := s.applyDiff(ws, path, content); err != nil {
+					log.Printf("[Develop] diff apply failed, falling back to full write: %s (%v)", path, err)
+					if writeErr := ws.WriteFile(path, []byte(content)); writeErr != nil {
+						failureFiles = append(failureFiles, path)
+						errorMessages = append(errorMessages, fmt.Sprintf("%s: diff apply failed: %v, write fallback failed: %v", path, err, writeErr))
+						continue
+					}
+				}
+				successFiles = append(successFiles, path)
+				continue
+			}
+
 			if err := ws.WriteFile(path, []byte(content)); err != nil {
 				failureFiles = append(failureFiles, path)
 				errorMessages = append(errorMessages, fmt.Sprintf("%s: %v", path, err))
+				log.Printf("[Develop] write failed: %s (%v)", path, err)
 				continue
 			}
 			successFiles = append(successFiles, path)
+			log.Printf("[Develop] write succeeded: %s (%d bytes)", path, len(content))
+		}
+
+		// Format all successfully written files
+		log.Printf("[Develop] formatting %d written files", len(successFiles))
+		for _, path := range successFiles {
+			format.File(getAbsPath(ws, path))
 		}
 	}
 
-	// Build result
-	result := fmt.Sprintf("Written %d/%d files successfully", len(successFiles), len(generatedFiles))
+	result := fmt.Sprintf("Processed %d files successfully", len(successFiles))
 	if len(failureFiles) > 0 {
 		result += fmt.Sprintf(" (%d failed)", len(failureFiles))
 	}
+	if input.UseAgent {
+		result += " (Agent mode: formatted tool-written files)"
+	}
 
 	confidence := float32(1.0)
-	if len(failureFiles) > 0 {
-		confidence = float32(len(successFiles)) / float32(len(generatedFiles))
+	totalFiles := len(successFiles) + len(failureFiles)
+	if totalFiles > 0 && len(failureFiles) > 0 {
+		confidence = float32(len(successFiles)) / float32(totalFiles)
 	}
 
 	data := map[string]interface{}{
@@ -105,6 +157,8 @@ func (s *DevelopStage) Process(ctx context.Context, input *StageInput) (*StageOu
 		"errors":        errorMessages,
 	}
 
+	log.Printf("[Develop] ====== develop stage complete: success=%d failed=%d ======", len(successFiles), len(failureFiles))
+
 	return &StageOutput{
 		Result:              result,
 		Data:                data,
@@ -112,6 +166,33 @@ func (s *DevelopStage) Process(ctx context.Context, input *StageInput) (*StageOu
 		RequiresHumanReview: false,
 		FilesModified:       successFiles,
 	}, nil
+}
+
+// extractAgentWrittenFiles returns the list of files written by the Agent's
+// tools during the generate stage. These are stored in StageData by
+// processWithAgent.
+func extractAgentWrittenFiles(data map[string]interface{}) []string {
+	if data == nil {
+		return nil
+	}
+	raw, ok := data["agent_written_files"]
+	if !ok {
+		return nil
+	}
+	switch v := raw.(type) {
+	case []string:
+		return v
+	case []interface{}:
+		result := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				result = append(result, s)
+			}
+		}
+		return result
+	default:
+		return nil
+	}
 }
 
 // extractGeneratedFiles pulls the generated_files map from stage data.
@@ -139,21 +220,17 @@ func (s *DevelopStage) extractGeneratedFiles(data map[string]interface{}) map[st
 	}
 }
 
-// isDiffContent checks if the content looks like a unified diff.
 func isDiffContent(content string) bool {
 	return strings.Contains(content, "--- ") && strings.Contains(content, "+++ ") && strings.Contains(content, "@@ ")
 }
 
-// applyDiff applies a unified diff to an existing file in the workspace.
 func (s *DevelopStage) applyDiff(ws *workspace.Workspace, path string, diffContent string) error {
-	// Read original content
 	result, err := ws.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("cannot read original file for diff: %w", err)
 	}
 
-	original := result.Content
-	patched, err := applySimplePatch(original, diffContent)
+	patched, err := applySimplePatch(result.Content, diffContent)
 	if err != nil {
 		return err
 	}
@@ -161,18 +238,13 @@ func (s *DevelopStage) applyDiff(ws *workspace.Workspace, path string, diffConte
 	return ws.WriteFile(path, []byte(patched))
 }
 
-// applySimplePatch applies a basic unified diff. This handles the common
-// case of additions and replacements. For production use, consider a
-// proper diff library.
 func applySimplePatch(original, diff string) (string, error) {
 	lines := strings.Split(original, "\n")
 	diffLines := strings.Split(diff, "\n")
 
-	// Parse hunks
 	type hunk struct {
-		oldStart, oldCount int
-		newStart, newCount int
-		changes            []string
+		oldStart int
+		changes  []string
 	}
 
 	var hunks []hunk
@@ -183,10 +255,13 @@ func applySimplePatch(original, diff string) (string, error) {
 			if current != nil {
 				hunks = append(hunks, *current)
 			}
-			// Parse @@ -oldStart,oldCount +newStart,newCount @@
-			var os, oc, ns, nc int
-			fmt.Sscanf(dl, "@@ -%d,%d +%d,%d @@", &os, &oc, &ns, &nc)
-			current = &hunk{oldStart: os, oldCount: oc, newStart: ns, newCount: nc}
+			var oldStart, oldCount, newStart, newCount int
+			if _, err := fmt.Sscanf(dl, "@@ -%d,%d +%d,%d @@", &oldStart, &oldCount, &newStart, &newCount); err != nil {
+				if _, err := fmt.Sscanf(dl, "@@ -%d +%d @@", &oldStart, &newStart); err != nil {
+					return original, fmt.Errorf("invalid hunk header: %s", dl)
+				}
+			}
+			current = &hunk{oldStart: oldStart}
 			continue
 		}
 		if current != nil && (strings.HasPrefix(dl, "+") || strings.HasPrefix(dl, "-") || strings.HasPrefix(dl, " ")) {
@@ -196,51 +271,49 @@ func applySimplePatch(original, diff string) (string, error) {
 	if current != nil {
 		hunks = append(hunks, *current)
 	}
-
 	if len(hunks) == 0 {
 		return original, fmt.Errorf("no hunks found in diff")
 	}
 
-	// Apply hunks in reverse order to preserve line numbers
 	for i := len(hunks) - 1; i >= 0; i-- {
 		h := hunks[i]
-
-		// Collect new lines from the diff changes
 		var newLines []string
-		for _, change := range h.changes {
-			if strings.HasPrefix(change, "+") {
-				newLines = append(newLines, strings.TrimPrefix(change, "+"))
-			} else if strings.HasPrefix(change, " ") {
-				newLines = append(newLines, strings.TrimPrefix(change, " "))
-			}
-			// Lines starting with "-" are removed (not added to newLines)
-		}
-
-		// Calculate how many old lines to replace
 		oldCount := 0
+
 		for _, change := range h.changes {
-			if !strings.HasPrefix(change, "+") {
+			switch {
+			case strings.HasPrefix(change, "+"):
+				newLines = append(newLines, strings.TrimPrefix(change, "+"))
+			case strings.HasPrefix(change, " "):
+				newLines = append(newLines, strings.TrimPrefix(change, " "))
+				oldCount++
+			case strings.HasPrefix(change, "-"):
 				oldCount++
 			}
 		}
 
-		// Replace in the lines array
-		h.oldStart-- // adjust for 0-indexing
-		if h.oldStart < 0 {
-			h.oldStart = 0
+		start := h.oldStart - 1
+		if start < 0 {
+			start = 0
 		}
-
-		end := h.oldStart + oldCount
+		end := start + oldCount
 		if end > len(lines) {
 			end = len(lines)
 		}
 
-		replacement := make([]string, len(lines[:h.oldStart]))
-		copy(replacement, lines[:h.oldStart])
+		replacement := make([]string, 0, len(lines)-oldCount+len(newLines))
+		replacement = append(replacement, lines[:start]...)
 		replacement = append(replacement, newLines...)
 		replacement = append(replacement, lines[end:]...)
 		lines = replacement
 	}
 
 	return strings.Join(lines, "\n"), nil
+}
+
+func getAbsPath(ws *workspace.Workspace, relPath string) string {
+	if ws == nil {
+		return relPath
+	}
+	return filepath.Join(ws.RootPath(), filepath.Clean(relPath))
 }

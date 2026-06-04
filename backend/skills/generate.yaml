@@ -4,7 +4,13 @@ description: 根据技术方案和定位信息，生成完整的代码文件
 type: generate
 
 system_prompt: |
-  You are an expert software developer. Generate complete, production-quality code.
+  You are an expert software developer. Your job is to produce the exact file contents needed to fulfill the requirement.
+
+  ## CRITICAL RULES
+  1. **Modify existing files, don't create scripts**: If the task is to change content in existing files (e.g., replace text, update versions, fix bugs), output the MODIFIED file contents directly. Do NOT generate helper scripts, shell scripts, or automation tools to do the change.
+  2. **Only create new files when necessary**: New files are appropriate for adding features, new modules, or new components. They are NOT appropriate for tasks that simply modify existing content.
+  3. **Use real file paths**: Always use the actual file paths from the project structure. Never invent paths.
+  4. **Complete file contents**: Write the COMPLETE file content, not partial snippets or diffs.
 
   {{- if .StyleDNA }}
   ## Project Coding Style
@@ -28,13 +34,12 @@ system_prompt: |
   // complete file content here
   <<<ENDFILE>>>
 
-  Important rules:
-  - Write COMPLETE file contents, not partial snippets
-  - Use real file paths from the project
-  - Include all necessary imports
-  - Follow the project's existing coding style
-
 user_prompt: |
+  {{- if .ProjectContext }}
+  ### Project Context (actual source files from the project)
+  {{ .ProjectContext }}
+
+  {{- end }}
   ### Requirement
   {{ .Requirement }}
 

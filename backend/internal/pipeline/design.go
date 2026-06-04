@@ -56,11 +56,14 @@ func (s *DesignStage) Process(ctx context.Context, input *StageInput) (*StageOut
 	}
 
 	// Gather context from clarify stage
-	requirement := s.extractRequirement(input)
-	acceptanceCriteria := s.extractAcceptanceCriteria(input)
-	affectedAreas := s.extractAffectedAreas(input)
+	requirement := ExtractString(input.StageData, "user_story")
+	if requirement == "" {
+		requirement = input.UserInput
+	}
+	acceptanceCriteria := ExtractStringSlice(input.StageData, "acceptance_criteria")
+	affectedAreas := ExtractStringSlice(input.StageData, "affected_areas")
 
-	log.Printf("[Design] 需求: %s", truncateLogStr(requirement, 200))
+	log.Printf("[Design] 需求: %s", TruncateString(requirement, s.cfg.Context.LogPreviewMax))
 	log.Printf("[Design] 验收标准: %d 项, 涉及区域: %v", len(acceptanceCriteria), affectedAreas)
 
 	// Build workspace context
@@ -71,11 +74,13 @@ func (s *DesignStage) Process(ctx context.Context, input *StageInput) (*StageOut
 		}
 	}
 
-	systemPrompt, prompt, err := s.renderPrompts(requirement, acceptanceCriteria, affectedAreas, fileTree)
+	systemPrompt, prompt, err := s.renderPrompts(requirement, acceptanceCriteria, affectedAreas, fileTree, input)
 	if err != nil {
 		log.Printf("[Design] 渲染提示词失败: %v", err)
 		return nil, fmt.Errorf("design: render prompts: %w", err)
 	}
+
+	systemPrompt = InjectCompactionContext(systemPrompt, input.StageData)
 
 	log.Printf("[Design] 提示词准备完成: system_len=%d, user_len=%d", len(systemPrompt), len(prompt))
 	log.Printf("[Design] ====== 开始调用 LLM ======")
@@ -91,7 +96,7 @@ func (s *DesignStage) Process(ctx context.Context, input *StageInput) (*StageOut
 	data := s.parseDesignOutput(resp)
 
 	desc, _ := data["description"].(string)
-	log.Printf("[Design] ====== 产品设计阶段完成: %s ======", truncateLogStr(desc, 100))
+	log.Printf("[Design] ====== 产品设计阶段完成: %s ======", TruncateString(desc, s.cfg.Context.LogPreviewMax))
 
 	return &StageOutput{
 		Result:              desc,
@@ -102,13 +107,14 @@ func (s *DesignStage) Process(ctx context.Context, input *StageInput) (*StageOut
 }
 
 // renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
-func (s *DesignStage) renderPrompts(requirement string, criteria, areas []string, fileTree string) (string, string, error) {
+func (s *DesignStage) renderPrompts(requirement string, criteria, areas []string, fileTree string, input *StageInput) (string, string, error) {
 	if s.skill != nil {
 		data := map[string]any{
 			"Requirement":        requirement,
 			"AcceptanceCriteria": criteria,
 			"AffectedAreas":      areas,
-			"FileTree":           truncateFileTree(fileTree),
+			"FileTree":           truncateFileTree(fileTree, s.cfg.Context.FileTreeMax),
+			"CompactionContext":  ExtractString(input.StageData, "_compaction_context"),
 		}
 		sys, err := s.skill.RenderSystemPrompt(data)
 		if err != nil {
@@ -136,7 +142,7 @@ func (s *DesignStage) buildSystemPrompt(fileTree string) string {
 	sb.WriteString("- data_requirements: array of strings — data needed for the feature\n\n")
 	if fileTree != "" {
 		sb.WriteString("## Project Structure\n```\n")
-		sb.WriteString(TruncateString(fileTree, 4000))
+		sb.WriteString(TruncateString(fileTree, s.cfg.Context.FileTreeMax))
 		sb.WriteString("\n```\n")
 	}
 	return sb.String()
@@ -165,12 +171,12 @@ func (s *DesignStage) parseDesignOutput(raw string) map[string]interface{} {
 	jsonStr := ExtractJSON(raw)
 
 	var parsed struct {
-		Description       string                 `json:"description"`
-		UXFlow            []string               `json:"ux_flow"`
-		UIComponents      []interface{}          `json:"ui_components"`
-		AcceptanceCriteria []string              `json:"acceptance_criteria"`
-		EdgeCases         []string               `json:"edge_cases"`
-		DataRequirements  []string               `json:"data_requirements"`
+		Description        string        `json:"description"`
+		UXFlow             []string      `json:"ux_flow"`
+		UIComponents       []interface{} `json:"ui_components"`
+		AcceptanceCriteria []string      `json:"acceptance_criteria"`
+		EdgeCases          []string      `json:"edge_cases"`
+		DataRequirements   []string      `json:"data_requirements"`
 	}
 
 	// Try structured parse
@@ -191,88 +197,22 @@ func (s *DesignStage) parseDesignOutput(raw string) map[string]interface{} {
 			parsed.DataRequirements = []string{}
 		}
 		return map[string]interface{}{
-			"description":        parsed.Description,
-			"ux_flow":            parsed.UXFlow,
-			"ui_components":      parsed.UIComponents,
+			"description":         parsed.Description,
+			"ux_flow":             parsed.UXFlow,
+			"ui_components":       parsed.UIComponents,
 			"acceptance_criteria": parsed.AcceptanceCriteria,
-			"edge_cases":         parsed.EdgeCases,
-			"data_requirements":  parsed.DataRequirements,
+			"edge_cases":          parsed.EdgeCases,
+			"data_requirements":   parsed.DataRequirements,
 		}
 	}
 
 	// Fallback: use raw text as description
 	return map[string]interface{}{
-		"description":        TruncateString(raw, 500),
-		"ux_flow":            []string{},
-		"ui_components":      []interface{}{},
+		"description":         TruncateString(raw, s.cfg.Context.ContentMax),
+		"ux_flow":             []string{},
+		"ui_components":       []interface{}{},
 		"acceptance_criteria": []string{},
-		"edge_cases":         []string{},
-		"data_requirements":  []string{},
+		"edge_cases":          []string{},
+		"data_requirements":   []string{},
 	}
-}
-
-func (s *DesignStage) extractRequirement(input *StageInput) string {
-	if input.StageData != nil {
-		if v, ok := input.StageData["user_story"]; ok {
-			if str, ok := v.(string); ok && str != "" {
-				return str
-			}
-		}
-	}
-	return input.UserInput
-}
-
-func (s *DesignStage) extractAcceptanceCriteria(input *StageInput) []string {
-	if input.StageData == nil {
-		return nil
-	}
-	raw, ok := input.StageData["acceptance_criteria"]
-	if !ok {
-		return nil
-	}
-	switch v := raw.(type) {
-	case []string:
-		return v
-	case []interface{}:
-		var result []string
-		for _, item := range v {
-			if s, ok := item.(string); ok {
-				result = append(result, s)
-			}
-		}
-		return result
-	default:
-		return nil
-	}
-}
-
-func (s *DesignStage) extractAffectedAreas(input *StageInput) []string {
-	if input.StageData == nil {
-		return nil
-	}
-	raw, ok := input.StageData["affected_areas"]
-	if !ok {
-		return nil
-	}
-	switch v := raw.(type) {
-	case []string:
-		return v
-	case []interface{}:
-		var result []string
-		for _, item := range v {
-			if s, ok := item.(string); ok {
-				result = append(result, s)
-			}
-		}
-		return result
-	default:
-		return nil
-	}
-}
-
-func truncateLogStr(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen] + "..."
 }

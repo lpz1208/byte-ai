@@ -3,6 +3,7 @@ package llm
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -966,4 +967,96 @@ func (c *Client) buildMessages(prompt, systemMsg string) []Message {
 // estimateTokens provides a rough token count estimate.
 func estimateTokens(text string) int {
 	return len(text) / 4
+}
+
+// knownModelWindows maps model name patterns to their context window sizes (in tokens).
+// Used as a fallback when the API does not expose model metadata.
+var knownModelWindows = map[string]int{
+	"deepseek-chat":      128000,
+	"deepseek-reasoner":  128000,
+	"doubao-1.5-pro":     128000,
+	"doubao-pro-32k":     32000,
+	"doubao-pro-128k":    128000,
+	"gpt-4o":             128000,
+	"gpt-4o-mini":        128000,
+	"gpt-4-turbo":        128000,
+	"claude-sonnet-4-6":  200000,
+	"claude-opus-4-8":    200000,
+	"glm-4-plus":         128000,
+	"glm-4":              128000,
+	"qwen-max":           32000,
+	"qwen-plus":          131072,
+}
+
+// FetchModelContextWindow queries the API for the model's context window size.
+// Falls back to a local lookup table, then to the provided default.
+func (c *Client) FetchModelContextWindow(ctx context.Context, defaultWindow int) int {
+	// Strategy 1: Try OpenAI-compatible /models/{model} endpoint
+	if window := c.queryModelAPI(ctx); window > 0 {
+		log.Printf("[LLM] Context window from API: %d tokens", window)
+		return window
+	}
+
+	// Strategy 2: Local known model table
+	for pattern, window := range knownModelWindows {
+		if strings.Contains(strings.ToLower(c.model), pattern) {
+			log.Printf("[LLM] Context window from known model table (%s): %d tokens", pattern, window)
+			return window
+		}
+	}
+
+	// Strategy 3: Default
+	log.Printf("[LLM] Context window unknown for model %q, using default: %d tokens", c.model, defaultWindow)
+	return defaultWindow
+}
+
+// queryModelAPI tries to fetch model info from the OpenAI-compatible /models endpoint.
+func (c *Client) queryModelAPI(ctx context.Context) int {
+	if c.isAnthropic() {
+		return 0 // Anthropic doesn't have a /models endpoint in the same way
+	}
+
+	url := c.baseURL + "/models/" + c.model
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return 0
+	}
+	req.Header.Set("Authorization", "Bearer "+c.apiKey)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		return 0
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return 0
+	}
+
+	// Parse response — OpenAI format: {"data": {"id": "...", "context_length": ...}}
+	// Some providers use different field names, so we try multiple.
+	var result struct {
+		Data struct {
+			ID            string `json:"id"`
+			ContextLength int    `json:"context_length"`
+		} `json:"data"`
+		Meta struct {
+			ContextLength int `json:"context_length"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return 0
+	}
+	if result.Data.ContextLength > 0 {
+		return result.Data.ContextLength
+	}
+	if result.Meta.ContextLength > 0 {
+		return result.Meta.ContextLength
+	}
+	return 0
 }

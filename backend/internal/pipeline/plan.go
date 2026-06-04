@@ -52,12 +52,12 @@ func (s *PlanStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 	}
 
 	// Extract requirement and design from stage data
-	requirement := extractStringFromData(input.StageData, "user_story")
-	designDesc := extractStringFromData(input.StageData, "description")
-	edgeCases := extractStringSliceFromData(input.StageData, "edge_cases")
+	requirement := ExtractString(input.StageData, "user_story")
+	designDesc := ExtractString(input.StageData, "description")
+	edgeCases := ExtractStringSlice(input.StageData, "edge_cases")
 
-	log.Printf("[Plan] 需求: %s", truncateLogStr(requirement, 150))
-	log.Printf("[Plan] 设计描述: %s", truncateLogStr(designDesc, 150))
+	log.Printf("[Plan] 需求: %s", TruncateString(requirement, s.cfg.Context.LogPreviewMax))
+	log.Printf("[Plan] 设计描述: %s", TruncateString(designDesc, s.cfg.Context.LogPreviewMax))
 	log.Printf("[Plan] 边界情况: %d 项", len(edgeCases))
 
 	fileTree := ""
@@ -67,11 +67,13 @@ func (s *PlanStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 		}
 	}
 
-	systemPrompt, prompt, err := s.renderPrompts(requirement, designDesc, edgeCases, fileTree)
+	systemPrompt, prompt, err := s.renderPrompts(requirement, designDesc, edgeCases, fileTree, input)
 	if err != nil {
 		log.Printf("[Plan] 渲染提示词失败: %v", err)
 		return nil, fmt.Errorf("plan: render prompts: %w", err)
 	}
+
+	systemPrompt = InjectCompactionContext(systemPrompt, input.StageData)
 
 	log.Printf("[Plan] 提示词准备完成: system_len=%d, user_len=%d", len(systemPrompt), len(prompt))
 	log.Printf("[Plan] ====== 开始调用 LLM ======")
@@ -85,7 +87,7 @@ func (s *PlanStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 	log.Printf("[Plan] LLM 响应收到: len=%d", len(resp))
 
 	data := s.parsePlanOutput(resp)
-	subTasks := extractSubTasks(data)
+	subTasks := ExtractSubTaskMaps(data)
 
 	log.Printf("[Plan] ====== 技术规划阶段完成: %d 子任务 ======", len(subTasks))
 
@@ -98,13 +100,14 @@ func (s *PlanStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 }
 
 // renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
-func (s *PlanStage) renderPrompts(requirement, design string, edgeCases []string, fileTree string) (string, string, error) {
+func (s *PlanStage) renderPrompts(requirement, design string, edgeCases []string, fileTree string, input *StageInput) (string, string, error) {
 	if s.skill != nil {
 		data := map[string]any{
-			"Requirement": requirement,
-			"Design":      design,
-			"EdgeCases":   edgeCases,
-			"FileTree":    truncateFileTree(fileTree),
+			"Requirement":       requirement,
+			"Design":            design,
+			"EdgeCases":         edgeCases,
+			"FileTree":          truncateFileTree(fileTree, s.cfg.Context.FileTreeMax),
+			"CompactionContext": ExtractString(input.StageData, "_compaction_context"),
 		}
 		sys, err := s.skill.RenderSystemPrompt(data)
 		if err != nil {
@@ -131,7 +134,7 @@ func (s *PlanStage) buildSystemPrompt(fileTree string) string {
 	sb.WriteString("- dependencies: array of strings — external packages needed\n\n")
 	if fileTree != "" {
 		sb.WriteString("## Project Structure\n```\n")
-		sb.WriteString(TruncateString(fileTree, 4000))
+		sb.WriteString(TruncateString(fileTree, s.cfg.Context.FileTreeMax))
 		sb.WriteString("\n```\n")
 		sb.WriteString("Use real file paths from the project structure above.\n")
 	}
@@ -225,18 +228,6 @@ func (s *PlanStage) parsePlanOutput(raw string) map[string]interface{} {
 	}
 }
 
-func extractSubTasks(data map[string]interface{}) []interface{} {
-	raw, ok := data["sub_tasks"]
-	if !ok {
-		return nil
-	}
-	tasks, ok := raw.([]interface{})
-	if !ok {
-		return nil
-	}
-	return tasks
-}
-
 func uniqueStrings(in []string) []string {
 	seen := make(map[string]bool)
 	var out []string
@@ -247,45 +238,4 @@ func uniqueStrings(in []string) []string {
 		}
 	}
 	return out
-}
-
-// extractStringFromData safely extracts a string from a map.
-func extractStringFromData(data map[string]interface{}, key string) string {
-	if data == nil {
-		return ""
-	}
-	v, ok := data[key]
-	if !ok {
-		return ""
-	}
-	s, ok := v.(string)
-	if !ok {
-		return fmt.Sprintf("%v", v)
-	}
-	return s
-}
-
-// extractStringSliceFromData safely extracts a []string from a map.
-func extractStringSliceFromData(data map[string]interface{}, key string) []string {
-	if data == nil {
-		return nil
-	}
-	raw, ok := data[key]
-	if !ok {
-		return nil
-	}
-	switch v := raw.(type) {
-	case []string:
-		return v
-	case []interface{}:
-		var result []string
-		for _, item := range v {
-			if s, ok := item.(string); ok {
-				result = append(result, s)
-			}
-		}
-		return result
-	default:
-		return nil
-	}
 }

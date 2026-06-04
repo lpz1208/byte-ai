@@ -54,8 +54,8 @@ func (m *Manager) Create(pipelineID string) (*workspace.Workspace, error) {
 		return workspace.New(target)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
-		return nil, fmt.Errorf("sandbox: create parent dir: %w", err)
+	if err := os.MkdirAll(target, 0755); err != nil {
+		return nil, fmt.Errorf("sandbox: create sandbox dir: %w", err)
 	}
 
 	if err := copyDir(m.templateDir, target); err != nil {
@@ -77,8 +77,8 @@ func (m *Manager) CreateFrom(pipelineID string, templatePath string) (*workspace
 		return workspace.New(target)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
-		return nil, fmt.Errorf("sandbox: create parent dir: %w", err)
+	if err := os.MkdirAll(target, 0755); err != nil {
+		return nil, fmt.Errorf("sandbox: create sandbox dir: %w", err)
 	}
 
 	if err := copyDir(templatePath, target); err != nil {
@@ -195,20 +195,32 @@ func copyFile(src, dst string) error {
 }
 
 // gitInit initializes a git repo and makes an initial commit so deploy can use git commands.
+// Uses --allow-empty so it succeeds even when the sandbox directory has no files yet.
 func gitInit(dir string) error {
 	cmd := exec.Command("git", "init")
 	cmd.Dir = dir
-	if err := cmd.Run(); err != nil {
-		return err
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git init: %w: %s", err, string(out))
 	}
+
+	// Set local user identity so commit succeeds even without global git config.
+	cmd = exec.Command("git", "config", "user.email", "sandbox@super-individual.local")
+	cmd.Dir = dir
+	_ = cmd.Run()
+	cmd = exec.Command("git", "config", "user.name", "Sandbox")
+	cmd.Dir = dir
+	_ = cmd.Run()
 
 	cmd = exec.Command("git", "add", "-A")
 	cmd.Dir = dir
-	if err := cmd.Run(); err != nil {
-		return err
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git add: %w: %s", err, string(out))
 	}
 
-	cmd = exec.Command("git", "commit", "-m", "Initial commit (sandbox)")
+	cmd = exec.Command("git", "commit", "--allow-empty", "-m", "Initial commit (sandbox)")
 	cmd.Dir = dir
-	return cmd.Run()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git commit: %w: %s", err, string(out))
+	}
+	return nil
 }
