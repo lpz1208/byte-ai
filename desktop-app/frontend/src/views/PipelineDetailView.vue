@@ -23,9 +23,17 @@
         </svg>
         <span>打开工作区</span>
       </button>
+      <button class="open-ws-btn" @click="replayActiveStage" :disabled="!activeTab || state.status === 'running'" title="从当前阶段重放下游">
+        <span>重放阶段</span>
+      </button>
     </div>
 
     <div ref="messagesEl" class="messages-container">
+      <div v-if="pipelineMetrics" class="status-banner metrics-banner">
+        <span>Tokens {{ fmtNum(pipelineMetrics.total_tokens) }}</span>
+        <span>耗时 {{ fmtMs(pipelineMetrics.total_duration_ms) }}</span>
+        <span>成本 {{ fmtMoney(pipelineMetrics.total_cost) }}</span>
+      </div>
       <div v-if="state.status === 'paused'" class="status-banner paused-banner">
         <span class="banner-icon">!</span>
         <span>流水线在「{{ stageLabel(state.current_stage) }}」阶段暂停，等待确认。</span>
@@ -96,7 +104,33 @@
 
     <div class="action-bar-wrap">
       <div v-if="state.status === 'paused'" class="action-bar">
-        <div class="action-bar-inner">
+        <!-- Deploy operation choices -->
+        <div v-if="showDeployOptions" class="deploy-options">
+          <p class="deploy-options-title">选择 Git 操作：</p>
+          <div class="deploy-options-grid">
+            <button
+              v-for="opt in deployOptionList"
+              :key="opt.key"
+              class="deploy-option-btn"
+              :class="{ active: selectedDeployOption === opt.key }"
+              :disabled="actionSubmitting"
+              @click="selectedDeployOption = opt.key"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+          <div class="deploy-options-actions">
+            <button class="action-btn approve" :disabled="!selectedDeployOption || actionSubmitting" @click="submitDeployChoice">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                <path d="M3 8.5L6.5 12L13 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              {{ actionSubmitting ? '处理中...' : '确认执行' }}
+            </button>
+          </div>
+        </div>
+
+        <!-- Default action bar (non-deploy or deploy without options) -->
+        <div v-else class="action-bar-inner">
           <textarea
             v-model="actionInput"
             rows="1"
@@ -105,13 +139,13 @@
             @keydown.enter.exact.prevent="handleActionSubmit"
           ></textarea>
           <div class="action-buttons">
-            <button class="action-btn approve" @click="approveAndContinue">
+            <button class="action-btn approve" :disabled="actionSubmitting" @click="approveAndContinue">
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
                 <path d="M3 8.5L6.5 12L13 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
-              {{ approveLabel }}
+              {{ actionSubmitting ? '处理中...' : approveLabel }}
             </button>
-            <button class="action-btn submit" :disabled="!actionInput.trim()" @click="handleActionSubmit">
+            <button class="action-btn submit" :disabled="!actionInput.trim() || actionSubmitting" @click="handleActionSubmit">
               补充说明
             </button>
           </div>
@@ -165,6 +199,7 @@ import { useRoute, useRouter } from 'vue-router'
 import MarkdownIt from 'markdown-it'
 import { usePipelineStore } from '@/stores/pipeline'
 import { useWorkspaceStore } from '@/stores/workspace'
+import { observabilityApi } from '@/api/wails-client'
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true })
 
@@ -194,11 +229,20 @@ const actionInput = ref('')
 const inputText = ref('')
 const activeTab = ref<string | null>(null)
 const aborting = ref(false)
+const actionSubmitting = ref(false)
 const userSelectedTab = ref(false)
+const pipelineMetrics = ref<Record<string, any> | null>(null)
+const knowledgeHits = ref<Record<string, any>[]>([])
+const crossStackFacts = ref<Record<string, any> | null>(null)
+const runReport = ref<Record<string, any> | null>(null)
 
 const activeStageNames = computed(() => {
-  const stages = state.value?.active_stages
-  return stages && stages.length > 0 ? stages : allStages.map(s => s.name)
+  if (!state.value) return allStages.map(s => s.name)
+  const set = new Set<string>(state.value.active_stages || [])
+  if (state.value.current_stage) set.add(state.value.current_stage)
+  for (const name of Object.keys(state.value.stage_outputs || {})) set.add(name)
+  if (set.size === 0) return allStages.map(s => s.name)
+  return allStages.map(s => s.name).filter(name => set.has(name))
 })
 
 const lastActiveStage = computed(() => {
@@ -273,21 +317,56 @@ const actionPlaceholder = computed(() => {
     generate: '输入代码生成调整意见...',
     test: '补充测试相关说明...',
     review: '输入审查意见或补充要求...',
-    deploy: '输入部署备注...',
+    deploy: '粘贴 GitHub 仓库 URL，或输入 local-only 仅本地提交...',
     knowledge: '输入知识沉淀备注...'
   }
   return labels[stage || ''] || '补充说明...'
 })
 
+// Deploy options — detect from stage output data.
+const showDeployOptions = computed(() => {
+  if (state.value?.current_stage !== 'deploy' || state.value?.status !== 'paused') return false
+  const output = state.value?.stage_outputs?.deploy
+  const data = output?.data as Record<string, any> | undefined
+  return Array.isArray(data?.deploy_options)
+})
+
+const deployOptionList = computed(() => {
+  const output = state.value?.stage_outputs?.deploy
+  const data = output?.data as Record<string, any> | undefined
+  if (!Array.isArray(data?.deploy_options)) return []
+  return (data!.deploy_options as Array<{ key: string; label: string }>)
+})
+
+const selectedDeployOption = ref<string>('')
+
+async function submitDeployChoice() {
+  if (!selectedDeployOption.value || !state.value || actionSubmitting.value) return
+  actionSubmitting.value = true
+  try {
+    await store.refreshPipeline(state.value.id || pipelineId.value)
+    if (state.value?.status !== 'paused') return
+    await store.injectInput('deploy_choice', selectedDeployOption.value)
+    await store.resumePipeline()
+    await store.refreshPipeline(state.value.id || pipelineId.value)
+  } catch (err: any) {
+    await store.refreshPipeline(state.value?.id || pipelineId.value)
+    if (!String(err).includes('not paused') && !String(err).includes('running')) throw err
+  } finally {
+    actionSubmitting.value = false
+    selectedDeployOption.value = ''
+  }
+}
+
 function getStepClass(name: string): string {
   if (!state.value) return ''
-  const active = activeStageNames.value
-  if (active.length > 0 && !active.includes(name)) return 'skipped'
   if (state.value.current_stage === name) {
     if (state.value.status === 'failed' || state.value.status === 'aborted') return 'fail'
     if (state.value.status === 'running' || state.value.status === 'paused') return 'active'
   }
   if (isStageComplete(name)) return 'done'
+  const active = activeStageNames.value
+  if (active.length > 0 && !active.includes(name)) return 'skipped'
   return 'pending'
 }
 
@@ -386,6 +465,9 @@ function renderClarify(d: any, result: string): string {
   if (d.complexity) html += `<p>复杂度 <span class="tag ${complexityClass(d.complexity)}">${escHtml(complexityText(d.complexity))}</span></p>`
   if (d.acceptance_criteria?.length) html += `<p class="section-title">验收标准</p>${renderList(d.acceptance_criteria)}`
   if (d.questions?.length) html += `<p class="section-title">待确认问题</p>${renderList(d.questions, 'ol')}`
+  if (knowledgeHits.value.length) {
+    html += `<p class="section-title">知识召回</p>${renderList(knowledgeHits.value.map(h => `${h.title || '历史方案'} · score ${h.score || 0}`))}`
+  }
   return card('需求澄清', html)
 }
 
@@ -408,6 +490,9 @@ function renderCodeStage(stageName: string, d: any, result: string): string {
     if (d.validation_notice) html += `<p class="muted">${escHtml(d.validation_notice)}</p>`
   }
   if (files.length) html += renderFileList(files)
+  if (stageName === 'generate' && crossStackFacts.value?.summary) {
+    html += `<p class="section-title">跨栈事实</p><p class="muted">${escHtml(String(crossStackFacts.value.summary))}</p>`
+  }
   if (!files.length && result) html += `<div class="md-body">${md.render(result)}</div>`
   return card(label, html)
 }
@@ -441,11 +526,21 @@ function renderReview(d: any, result: string): string {
 }
 
 function renderDeploy(d: any, result: string): string {
+  if (d.git_setup_required) {
+    let html = '<p><span class="tag yellow">需要 Git 设置</span></p>'
+    html += `<p class="muted">${escHtml(String(d.message || '当前仓库缺少 origin remote。'))}</p>`
+    if (d.git_status) html += `<pre class="compact-pre">${escHtml(String(d.git_status))}</pre>`
+    html += '<p class="muted">在下方输入框粘贴 GitHub 仓库 URL 后提交；或者输入 <code>local-only</code> 仅生成本地提交。</p>'
+    return card('部署准备', html)
+  }
   if (!hasData(d, ['commit_message', 'staged_files', 'git_status'])) return renderFallback('deploy', result, d)
-  let html = '<p><span class="tag green">已准备</span></p>'
+  let html = `<p><span class="tag ${d.deploy_ready === false ? 'yellow' : 'green'}">${d.deploy_ready === false ? '无暂存变更' : '已准备'}</span></p>`
   if (d.commit_message) html += `<p class="muted">${escHtml(String(d.commit_message).split('\n')[0])}</p>`
   if (d.staged_files?.length) html += renderFileList(d.staged_files)
   if (d.diff_stat) html += `<pre class="compact-pre">${escHtml(String(d.diff_stat))}</pre>`
+  if (d.commit_sha) html += `<p>Commit <code>${escHtml(String(d.commit_sha))}</code></p>`
+  if (d.branch) html += `<p>Branch <code>${escHtml(String(d.branch))}</code></p>`
+  if (d.pr_url) html += `<p><a href="${escHtml(String(d.pr_url))}" target="_blank" rel="noreferrer">Pull Request</a></p>`
   return card('部署准备', html)
 }
 
@@ -456,6 +551,7 @@ function renderKnowledge(d: any, result: string): string {
   const p = d.patterns || {}
   if (p.RequirementType) html += `<p>类型 <span class="tag">${escHtml(String(p.RequirementType))}</span></p>`
   if (p.Complexity) html += `<p>复杂度 <span class="tag">${escHtml(String(p.Complexity))}</span></p>`
+  if (runReport.value?.path) html += `<p>报告 <code>${escHtml(String(runReport.value.path))}</code></p>`
   return card('知识沉淀', html || md.render(result || 'Knowledge captured.'))
 }
 
@@ -522,29 +618,52 @@ async function handleAbort() {
   aborting.value = true
   try {
     await store.abortPipeline(state.value.id || pipelineId.value)
+  } catch {
+    // Pipeline may have already finished — refresh to sync state.
   } finally {
     aborting.value = false
+    await store.refreshPipeline(state.value?.id || pipelineId.value)
   }
 }
 
+async function replayActiveStage() {
+  if (!state.value || !activeTab.value || state.value.status === 'running') return
+  await store.replayPipeline(activeTab.value, '')
+  await store.refreshPipeline(state.value.id || pipelineId.value)
+}
+
 async function approveAndContinue() {
-  if (!state.value) return
-  await store.injectInput(state.value.current_stage, 'approved')
+  if (!state.value || actionSubmitting.value) return
+  actionSubmitting.value = true
   try {
+    await store.refreshPipeline(state.value.id || pipelineId.value)
+    if (state.value?.status !== 'paused') return
+    await store.injectInput(state.value.current_stage, 'approved')
     await store.resumePipeline()
+    await store.refreshPipeline(state.value.id || pipelineId.value)
   } catch (err: any) {
-    if (!String(err).includes('not paused')) throw err
+    await store.refreshPipeline(state.value?.id || pipelineId.value)
+    if (!String(err).includes('not paused') && !String(err).includes('running')) throw err
+  } finally {
+    actionSubmitting.value = false
   }
 }
 
 async function handleActionSubmit() {
-  if (!actionInput.value.trim() || !state.value) return
-  await store.injectInput(state.value.current_stage, actionInput.value.trim())
-  actionInput.value = ''
+  if (!actionInput.value.trim() || !state.value || actionSubmitting.value) return
+  actionSubmitting.value = true
   try {
+    await store.refreshPipeline(state.value.id || pipelineId.value)
+    if (state.value?.status !== 'paused') return
+    await store.injectInput(state.value.current_stage, actionInput.value.trim())
+    actionInput.value = ''
     await store.resumePipeline()
+    await store.refreshPipeline(state.value.id || pipelineId.value)
   } catch (err: any) {
-    if (!String(err).includes('not paused')) throw err
+    await store.refreshPipeline(state.value?.id || pipelineId.value)
+    if (!String(err).includes('not paused') && !String(err).includes('running')) throw err
+  } finally {
+    actionSubmitting.value = false
   }
 }
 
@@ -567,6 +686,34 @@ function scrollToBottom() {
   })
 }
 
+async function loadObservability() {
+  if (!pipelineId.value) return
+  const id = pipelineId.value
+  const [metrics, hits, facts, report] = await Promise.all([
+    observabilityApi.pipelineMetrics(id).catch(() => null),
+    observabilityApi.knowledgeRecall(id).catch(() => []),
+    observabilityApi.crossStackFacts(id).catch(() => null),
+    observabilityApi.runReport(id).catch(() => null)
+  ])
+  pipelineMetrics.value = metrics
+  knowledgeHits.value = hits || []
+  crossStackFacts.value = facts
+  runReport.value = report
+}
+
+function fmtNum(v: any) {
+  return Number(v || 0).toLocaleString('zh-CN')
+}
+
+function fmtMs(v: any) {
+  const n = Number(v || 0)
+  return n >= 1000 ? (n / 1000).toFixed(1) + 's' : n + 'ms'
+}
+
+function fmtMoney(v: any) {
+  return '$' + Number(v || 0).toFixed(6)
+}
+
 watch(() => state.value?.current_stage, stage => {
   if (!stage || userSelectedTab.value) return
   activeTab.value = stage
@@ -580,11 +727,13 @@ watch(() => state.value?.stage_outputs, outputs => {
 }, { deep: true })
 
 watch(() => state.value?.status, scrollToBottom)
+watch(() => state.value?.status, loadObservability)
 
 watch(pipelineId, async newId => {
   userSelectedTab.value = false
   if (newId) {
     await store.refreshPipeline(newId)
+    await loadObservability()
     store.connectEventClient()
     activeTab.value = state.value?.current_stage || activeStageNames.value[0] || 'clarify'
   }
@@ -594,6 +743,7 @@ watch(pipelineId, async newId => {
 onMounted(async () => {
   if (pipelineId.value) {
     await store.refreshPipeline(pipelineId.value)
+    await loadObservability()
     store.connectEventClient()
     activeTab.value = state.value?.current_stage || activeStageNames.value[0] || 'clarify'
   }
@@ -646,6 +796,14 @@ onMounted(async () => {
   background: rgba(16, 163, 127, 0.1);
   border: 1px solid rgba(16, 163, 127, 0.3);
   color: #059669;
+}
+
+.metrics-banner {
+  background: #fff;
+  border: 1px solid #e6e6e6;
+  color: #555;
+  justify-content: flex-start;
+  flex-wrap: wrap;
 }
 
 .stage-running-placeholder {
@@ -772,6 +930,58 @@ onMounted(async () => {
 .action-btn.stop:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.deploy-options {
+  padding: 12px 16px;
+  width: 100%;
+}
+
+.deploy-options-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-secondary, #8b949e);
+  margin: 0 0 10px 0;
+}
+
+.deploy-options-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.deploy-option-btn {
+  padding: 8px 16px;
+  border: 1px solid var(--color-border, #30363d);
+  border-radius: 8px;
+  background: var(--color-bg-secondary, #161b22);
+  color: var(--color-text-primary, #e6edf3);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.deploy-option-btn:hover {
+  border-color: var(--color-primary, #58a6ff);
+  background: var(--color-bg-tertiary, #1c2128);
+}
+
+.deploy-option-btn.active {
+  border-color: var(--color-primary, #58a6ff);
+  background: var(--color-primary, #58a6ff);
+  color: #fff;
+  font-weight: 600;
+}
+
+.deploy-option-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.deploy-options-actions {
+  display: flex;
+  gap: 8px;
 }
 
 .action-bar.compact .action-bar-inner {

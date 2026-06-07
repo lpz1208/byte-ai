@@ -197,10 +197,15 @@ func extractAgentWrittenFiles(data map[string]interface{}) []string {
 
 // extractGeneratedFiles pulls the generated_files map from stage data.
 func (s *DevelopStage) extractGeneratedFiles(data map[string]interface{}) map[string]string {
+	return s.extractGeneratedFilesFromKey(data, "generated_files")
+}
+
+// extractGeneratedFilesFromKey pulls a file map from stage data by key name.
+func (s *DevelopStage) extractGeneratedFilesFromKey(data map[string]interface{}, key string) map[string]string {
 	if data == nil {
 		return nil
 	}
-	raw, ok := data["generated_files"]
+	raw, ok := data[key]
 	if !ok {
 		return nil
 	}
@@ -210,8 +215,8 @@ func (s *DevelopStage) extractGeneratedFiles(data map[string]interface{}) map[st
 	case map[string]interface{}:
 		result := make(map[string]string, len(v))
 		for k, val := range v {
-			if s, ok := val.(string); ok {
-				result[k] = s
+			if str, ok := val.(string); ok {
+				result[k] = str
 			}
 		}
 		return result

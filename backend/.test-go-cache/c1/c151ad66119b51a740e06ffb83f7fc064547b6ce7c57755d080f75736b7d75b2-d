@@ -1,0 +1,4 @@
+# test log
+getenv USERPROFILE
+getenv DOUBAO_API_KEY
+getenv DOUBAO_MODEL

@@ -2,23 +2,25 @@ package pipeline
 
 // Complexity levels for adaptive pipeline stage selection.
 const (
-	ComplexityTrivial = "trivial"
-	ComplexitySimple  = "simple"
-	ComplexityNormal  = "normal"
-	ComplexityComplex = "complex"
+	ComplexityAnalysis = "analysis"
+	ComplexityTrivial  = "trivial"
+	ComplexitySimple   = "simple"
+	ComplexityNormal   = "normal"
+	ComplexityComplex  = "complex"
 )
 
 // complexityStages maps each complexity level to the stages that should run.
-// Trivial:  lightweight planning, then still run post-write stages so the
-// pipeline can test/review/deploy/capture knowledge instead of stopping at develop.
-// Simple:   8 stages  - clarify -> plan -> generate -> develop -> test -> review -> deploy -> knowledge
+// Trivial: lightweight planning plus file location before writing. Even tiny
+// changes need a real target file so generation does not guess from vague areas.
+// Simple:  9 stages  - clarify -> plan -> locate -> generate -> develop -> test -> review -> deploy -> knowledge
 // Normal:  10 stages  - clarify -> design -> plan -> locate -> generate -> develop -> test -> review -> deploy -> knowledge
 // Complex: all 10 stages
 var complexityStages = map[string][]string{
-	ComplexityTrivial: {"clarify", "generate", "develop", "test", "review", "deploy", "knowledge"},
-	ComplexitySimple:  {"clarify", "plan", "generate", "develop", "test", "review", "deploy", "knowledge"},
-	ComplexityNormal:  {"clarify", "design", "plan", "locate", "generate", "develop", "test", "review", "deploy", "knowledge"},
-	ComplexityComplex: StageNames(),
+	ComplexityAnalysis: {"clarify", "knowledge"},
+	ComplexityTrivial:  {"clarify", "plan", "locate", "generate", "develop", "test", "review", "deploy", "knowledge"},
+	ComplexitySimple:   {"clarify", "plan", "locate", "generate", "develop", "test", "review", "deploy", "knowledge"},
+	ComplexityNormal:   {"clarify", "design", "plan", "locate", "generate", "develop", "test", "review", "deploy", "knowledge"},
+	ComplexityComplex:  StageNames(),
 }
 
 // AssessComplexity reads the complexity assessment from the clarify stage output.
@@ -40,7 +42,7 @@ func AssessComplexity(result *StageOutput) string {
 	}
 
 	switch complexity {
-	case ComplexityTrivial, ComplexitySimple, ComplexityNormal, ComplexityComplex:
+	case ComplexityAnalysis, ComplexityTrivial, ComplexitySimple, ComplexityNormal, ComplexityComplex:
 		return complexity
 	default:
 		return ComplexityNormal

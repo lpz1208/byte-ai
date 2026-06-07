@@ -30,8 +30,28 @@ export function DeleteWorkspace(arg1) {
   return window['go']['main']['App']['DeleteWorkspace'](arg1);
 }
 
+export function GetCrossStackFacts(arg1) {
+  return window['go']['main']['App']['GetCrossStackFacts'](arg1);
+}
+
+export function GetKnowledgeRecall(arg1) {
+  return window['go']['main']['App']['GetKnowledgeRecall'](arg1);
+}
+
+export function GetMetricsSummary() {
+  return window['go']['main']['App']['GetMetricsSummary']();
+}
+
+export function GetPipelineMetrics(arg1) {
+  return window['go']['main']['App']['GetPipelineMetrics'](arg1);
+}
+
 export function GetPipelineStatus(arg1) {
   return window['go']['main']['App']['GetPipelineStatus'](arg1);
+}
+
+export function GetRunReport(arg1) {
+  return window['go']['main']['App']['GetRunReport'](arg1);
 }
 
 export function Greet(arg1) {
@@ -42,8 +62,16 @@ export function InjectPipelineInput(arg1, arg2, arg3) {
   return window['go']['main']['App']['InjectPipelineInput'](arg1, arg2, arg3);
 }
 
+export function ListMetrics() {
+  return window['go']['main']['App']['ListMetrics']();
+}
+
 export function ListPipelines(arg1) {
   return window['go']['main']['App']['ListPipelines'](arg1);
+}
+
+export function ListSkills() {
+  return window['go']['main']['App']['ListSkills']();
 }
 
 export function ListWorkspaceFiles(arg1) {
@@ -56,6 +84,10 @@ export function ListWorkspaces() {
 
 export function ReadWorkspaceFile(arg1, arg2) {
   return window['go']['main']['App']['ReadWorkspaceFile'](arg1, arg2);
+}
+
+export function ReplayPipeline(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ReplayPipeline'](arg1, arg2, arg3);
 }
 
 export function ResumePipeline(arg1) {

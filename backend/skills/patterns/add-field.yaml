@@ -1,0 +1,26 @@
+name: add_field
+label: 新增字段
+description: 为已有实体新增字段，并保持后端模型、API、前端类型、表单、展示、Mock 和测试数据一致。
+keywords:
+  - field
+  - column
+  - 字段
+  - 新增
+  - 增加
+  - 添加
+  - coverImage
+  - likeCount
+  - status
+affected_stages:
+  - plan
+  - locate
+  - generate
+  - test
+context_strategy: 优先读取真实 schema/model、API route、serializer/response、前端 API 调用点、字段读取点和 mock/test 数据。
+generation_policy: 字段变更必须沿真实调用链传播，避免只新增孤立模板文件；命名应保持现有项目风格。
+testing_policy: 必须运行 lint 和真实单测；如果缺少 lint/test 脚本则阻塞交付。
+required_artifacts:
+  - backend model/schema
+  - API response/update path
+  - frontend type/callsite
+  - mock/test fixture

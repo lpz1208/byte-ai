@@ -16,6 +16,7 @@ import (
 	"github.com/super-individual/backend/internal/pipeline"
 	"github.com/super-individual/backend/internal/sandbox"
 	"github.com/super-individual/backend/internal/skill"
+	"github.com/super-individual/backend/internal/storage"
 	"github.com/super-individual/backend/internal/workspace"
 	"github.com/super-individual/backend/internal/wsmanager"
 )
@@ -29,9 +30,35 @@ type PipelineEvent struct {
 	Timestamp  time.Time   `json:"timestamp"`
 }
 
+// PipelineStore defines the interface for pipeline state persistence.
+// Both the file-based pipeline.PipelineStore and the SQLite-backed
+// storage.PipelineDBStore satisfy this interface.
+type PipelineStore interface {
+	Save(state *pipeline.PipelineState) error
+	Load(id string) (*pipeline.PipelineState, error)
+	List() ([]*pipeline.PipelineState, error)
+	Delete(id string) error
+}
+
+// MetricsStore defines the interface for metrics persistence.
+type MetricsStore interface {
+	Record(record *pipeline.MetricsRecord)
+	Get(pipelineID string) (*pipeline.MetricsRecord, bool)
+	List() []*pipeline.MetricsRecord
+	Summary() *pipeline.MetricsSummary
+}
+
+// WorkspaceManager defines the interface for workspace CRUD.
+type WorkspaceManager interface {
+	Create(name, path string) *wsmanager.Workspace
+	List() []*wsmanager.Workspace
+	Get(id string) *wsmanager.Workspace
+	Delete(id string)
+}
+
 // Orchestrator manages pipeline execution lifecycle.
 type Orchestrator struct {
-	store        *pipeline.PipelineStore
+	store        PipelineStore
 	llm          *llm.Client
 	defaultModel *eino.GLMChatModel
 	ws           *workspace.Workspace
@@ -39,8 +66,9 @@ type Orchestrator struct {
 	stages       map[string]pipeline.Stage
 	skills       *skill.Registry
 	sandboxMgr   *sandbox.Manager
-	wsMgr        *wsmanager.Manager
+	wsMgr        WorkspaceManager
 	permHandler  *permission.Handler
+	metrics      MetricsStore
 	mu           sync.RWMutex
 	running      map[string]context.CancelFunc
 
@@ -61,7 +89,7 @@ type Orchestrator struct {
 }
 
 // New creates a new Orchestrator with all dependencies.
-func New(store *pipeline.PipelineStore, llmClient *llm.Client, ws *workspace.Workspace, cfg *config.Config, sandboxMgr *sandbox.Manager, wsMgr *wsmanager.Manager, permHandler *permission.Handler) *Orchestrator {
+func New(store PipelineStore, llmClient *llm.Client, ws *workspace.Workspace, cfg *config.Config, sandboxMgr *sandbox.Manager, wsMgr WorkspaceManager, permHandler *permission.Handler, metricsStore MetricsStore) *Orchestrator {
 	_, maxTokens, temp := cfg.ModelConfigForStage("")
 	o := &Orchestrator{
 		store:        store,
@@ -72,6 +100,7 @@ func New(store *pipeline.PipelineStore, llmClient *llm.Client, ws *workspace.Wor
 		sandboxMgr:   sandboxMgr,
 		wsMgr:        wsMgr,
 		permHandler:  permHandler,
+		metrics:      metricsStore,
 		stages:       make(map[string]pipeline.Stage),
 		running:      make(map[string]context.CancelFunc),
 		subs:         make(map[string]map[chan PipelineEvent]struct{}),
@@ -123,12 +152,12 @@ func (o *Orchestrator) registerStages() {
 func (o *Orchestrator) emit(event PipelineEvent) {
 	// Skip verbose logging for high-frequency stream events to reduce log noise.
 	// stage_stream events fire per LLM chunk (often 100+ per stage) and don't need
-	// individual log lines — the meaningful progress is logged by the stages themselves.
+	// individual log lines; the meaningful progress is logged by the stages themselves.
 	switch event.Type {
 	case "stage_stream":
-		// Forward silently — stage_start/stage_complete handle the lifecycle logging
+		// Forward silently; stage_start/stage_complete handle the lifecycle logging.
 	default:
-		log.Printf("[Orchestrator] 事件: type=%s, pipeline=%s, stage=%s",
+		log.Printf("[Orchestrator] event: type=%s, pipeline=%s, stage=%s",
 			event.Type, event.PipelineID, event.Stage)
 	}
 
@@ -193,6 +222,7 @@ func (o *Orchestrator) Start(ctx context.Context, input string, workspaceID stri
 	if err := o.store.Save(state); err != nil {
 		return nil, fmt.Errorf("failed to save initial state: %w", err)
 	}
+	o.recordMetrics(state)
 
 	// Create sandbox for this pipeline
 	if o.sandboxMgr != nil {
@@ -232,7 +262,7 @@ func (o *Orchestrator) Start(ctx context.Context, input string, workspaceID stri
 }
 
 // Resume resumes a paused or failed pipeline.
-// A failed pipeline can be resumed if human input has been injected — this
+// A failed pipeline can be resumed if human input has been injected 闂?this
 // handles the case where the pipeline failed (e.g., LLM timeout) before the
 // user could respond to an intervention prompt.
 func (o *Orchestrator) Resume(ctx context.Context, pipelineID string) error {
@@ -240,7 +270,7 @@ func (o *Orchestrator) Resume(ctx context.Context, pipelineID string) error {
 	if err != nil {
 		return fmt.Errorf("pipeline not found: %w", err)
 	}
-	// If pipeline is already running, the resume is a no-op — likely a race
+	// If pipeline is already running, the resume is a no-op 闂?likely a race
 	// between the SSE event and the client's resume call.
 	if state.Status == pipeline.StatusRunning {
 		log.Printf("[Orchestrator] Resume called on running pipeline %s (no-op)", pipelineID)
@@ -252,16 +282,17 @@ func (o *Orchestrator) Resume(ctx context.Context, pipelineID string) error {
 
 	// Clear the error when resuming from failed state
 	if state.Status == pipeline.StatusFailed {
-		log.Printf("[Orchestrator] 从失败状态恢复流水线: id=%s", pipelineID)
+		log.Printf("[Orchestrator] resuming failed pipeline: id=%s", pipelineID)
 		state.Error = ""
 	}
 
-	// If user injected answers to an intervention stage that already has output,
-	// remove that stage's output so it gets re-executed with the human answers.
-	for stageName := range state.HumanInputs {
-		if _, exists := state.StageOutputs[stageName]; exists {
-			log.Printf("[Orchestrator] 重新执行阶段 %s（已收到人工输入）", stageName)
-			delete(state.StageOutputs, stageName)
+	// If the current intervention received substantive feedback, re-execute
+	// that stage. A plain approval should continue downstream without replaying
+	// already accepted output. Deploy approval is handled by executeDeployCommit.
+	if answer := strings.TrimSpace(state.HumanInputs[state.CurrentStage]); answer != "" {
+		if _, exists := state.StageOutputs[state.CurrentStage]; exists && !isApprovalInput(answer) {
+			log.Printf("[Orchestrator] replaying stage %s after substantive human input", state.CurrentStage)
+			delete(state.StageOutputs, state.CurrentStage)
 		}
 	}
 
@@ -288,10 +319,58 @@ func (o *Orchestrator) InjectInput(ctx context.Context, pipelineID, stage, input
 	if err != nil {
 		return fmt.Errorf("pipeline not found: %w", err)
 	}
+	if state.Status == pipeline.StatusRunning {
+		return fmt.Errorf("pipeline is running; wait for a pause before injecting input")
+	}
 
 	state.HumanInputs[stage] = input
 	state.UpdatedAt = time.Now()
 	return o.store.Save(state)
+}
+
+// ReplayFromStage clears downstream outputs and resumes execution from stage.
+func (o *Orchestrator) ReplayFromStage(ctx context.Context, pipelineID, stage, input string) (*pipeline.PipelineState, error) {
+	state, err := o.store.Load(pipelineID)
+	if err != nil {
+		return nil, fmt.Errorf("pipeline not found: %w", err)
+	}
+	if stage == "" {
+		return nil, fmt.Errorf("stage is required")
+	}
+	stageIdx := -1
+	for i, name := range state.ActiveStages {
+		if name == stage {
+			stageIdx = i
+			break
+		}
+	}
+	if stageIdx < 0 {
+		return nil, fmt.Errorf("stage %s is not active in pipeline", stage)
+	}
+	cleared := pipeline.ClearOutputsFromStage(state.StageOutputs, state.ActiveStages, stage)
+	if input != "" {
+		state.HumanInputs[stage] = input
+	}
+	state.CurrentStage = stage
+	state.Status = pipeline.StatusRunning
+	state.Error = ""
+	state.ReplayEvents = append(state.ReplayEvents, pipeline.ReplayEvent{
+		Stage:         stage,
+		Input:         input,
+		ClearedStages: cleared,
+		CreatedAt:     time.Now(),
+	})
+	state.UpdatedAt = time.Now()
+	if err := o.store.Save(state); err != nil {
+		return nil, err
+	}
+
+	pipelineCtx, cancel := context.WithCancel(context.Background())
+	o.mu.Lock()
+	o.running[state.ID] = cancel
+	o.mu.Unlock()
+	go o.run(pipelineCtx, state)
+	return state, nil
 }
 
 // GetStatus returns the current pipeline state.
@@ -342,7 +421,18 @@ func (o *Orchestrator) Abort(pipelineID string) error {
 	}
 	state.Status = pipeline.StatusAborted
 	state.UpdatedAt = time.Now()
-	return o.store.Save(state)
+	if err := o.store.Save(state); err != nil {
+		return err
+	}
+	o.recordMetrics(state)
+	o.emit(PipelineEvent{
+		Type:       "pipeline_aborted",
+		PipelineID: state.ID,
+		Stage:      state.CurrentStage,
+		Data:       state,
+		Timestamp:  time.Now(),
+	})
+	return nil
 }
 
 // Delete removes a pipeline from the store and cleans up its sandbox.
@@ -392,17 +482,75 @@ func (o *Orchestrator) ReadWorkspaceFile(pipelineID, relPath string) (*workspace
 	return ws.ReadFile(relPath)
 }
 
+// ListSkills returns stage and pattern skills for UI inspection.
+func (o *Orchestrator) ListSkills() map[string]interface{} {
+	result := map[string]interface{}{
+		"stage_skills":   []interface{}{},
+		"pattern_skills": []interface{}{},
+	}
+	if o.skills == nil {
+		return result
+	}
+	result["stage_skills"] = o.skills.List()
+	result["pattern_skills"] = o.skills.ListPatterns()
+	return result
+}
+
+// KnowledgeRecall returns recall hits for a pipeline's current requirement.
+func (o *Orchestrator) KnowledgeRecall(pipelineID string) ([]pipeline.KnowledgeHit, error) {
+	state, err := o.store.Load(pipelineID)
+	if err != nil {
+		return nil, err
+	}
+	ws := o.workspaceForPipeline(state)
+	if ws == nil {
+		return nil, fmt.Errorf("workspace not available")
+	}
+	data := buildStageData(state.StageOutputs)
+	req := pipeline.ExtractString(data, "user_story")
+	if req == "" {
+		req = state.Input
+	}
+	return pipeline.RecallKnowledge(ws, req, 5), nil
+}
+
+// CrossStackFacts scans cross-stack facts for a pipeline workspace.
+func (o *Orchestrator) CrossStackFacts(pipelineID string) (*pipeline.CrossStackFacts, error) {
+	state, err := o.store.Load(pipelineID)
+	if err != nil {
+		return nil, err
+	}
+	ws := o.workspaceForPipeline(state)
+	if ws == nil {
+		return nil, fmt.Errorf("workspace not available")
+	}
+	return pipeline.NewCrossStackScanner(ws).Scan()
+}
+
+// Report returns the run report for a pipeline.
+func (o *Orchestrator) Report(pipelineID string) (*workspace.ReadResult, error) {
+	state, err := o.store.Load(pipelineID)
+	if err != nil {
+		return nil, err
+	}
+	ws := o.workspaceForPipeline(state)
+	if ws == nil {
+		return nil, fmt.Errorf("workspace not available")
+	}
+	return ws.ReadFile(fmt.Sprintf(".super-individual/runs/%s/run-report.md", pipelineID))
+}
+
 // run executes the pipeline stages in order.
 func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
-	log.Printf("[Orchestrator] ====== 流水线开始执行 ======")
+	log.Printf("[Orchestrator] ====== pipeline run start ======")
 	log.Printf("[Orchestrator] Pipeline ID: %s", state.ID)
-	log.Printf("[Orchestrator] 用户输入: %s", pipeline.TruncateString(state.Input, 200))
+	log.Printf("[Orchestrator] user input: %s", pipeline.TruncateString(state.Input, 200))
 
 	defer func() {
 		o.mu.Lock()
 		delete(o.running, state.ID)
 		o.mu.Unlock()
-		log.Printf("[Orchestrator] 流水线 goroutine 退出: id=%s, status=%s", state.ID, state.Status)
+		log.Printf("[Orchestrator] pipeline goroutine exit: id=%s, status=%s", state.ID, state.Status)
 	}()
 
 	// Determine active stages. Start with all configured stages.
@@ -410,12 +558,11 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 	if len(activeStages) == 0 {
 		activeStages = pipeline.StageNames()
 	}
-	log.Printf("[Orchestrator] 活跃阶段: %v", activeStages)
+	log.Printf("[Orchestrator] active stages: %v", activeStages)
 
 	// Keep legacy fix-loop state inert. Build/test failures are now stage
 	// outputs for the LLM/user to inspect rather than automatic rewind triggers.
 	fixLoop := pipeline.NewFixLoopState(o.cfg.Pipeline.MaxIterations)
-	fixLoopExhausted := false
 
 	// Find the stage to resume from (skip already completed stages).
 	startIdx := 0
@@ -426,15 +573,22 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 		}
 		startIdx = i + 1
 	}
-	log.Printf("[Orchestrator] 从第 %d 个阶段开始执行 (共 %d 个阶段)", startIdx, len(activeStages))
+	log.Printf("[Orchestrator] starting from stage index %d of %d", startIdx, len(activeStages))
 
 	for i := startIdx; i < len(activeStages); i++ {
 		select {
 		case <-ctx.Done():
-			log.Printf("[Orchestrator] 上下文取消，中止流水线")
-			state.Status = pipeline.StatusAborted
+			log.Printf("[Orchestrator] context canceled, aborting pipeline")
 			state.UpdatedAt = time.Now()
 			o.store.Save(state)
+			o.recordMetrics(state)
+			o.emit(PipelineEvent{
+				Type:       "pipeline_aborted",
+				PipelineID: state.ID,
+				Stage:      state.CurrentStage,
+				Data:       state,
+				Timestamp:  time.Now(),
+			})
 			return
 		default:
 		}
@@ -442,11 +596,11 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 		stageName := activeStages[i]
 		stageStartTime := time.Now()
 
-		log.Printf("[Orchestrator] ====== 阶段 [%d/%d]: %s 开始 ======", i+1, len(activeStages), stageName)
+		log.Printf("[Orchestrator] ====== stage [%d/%d]: %s start ======", i+1, len(activeStages), stageName)
 
 		stage, ok := o.stages[stageName]
 		if !ok {
-			log.Printf("[Orchestrator] 未知阶段: %s", stageName)
+			log.Printf("[Orchestrator] unknown stage: %s", stageName)
 			o.failPipeline(state, fmt.Sprintf("unknown stage: %s", stageName))
 			return
 		}
@@ -456,19 +610,19 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 		if o.sandboxMgr != nil {
 			if ws, err := o.sandboxMgr.Get(state.ID); err == nil {
 				pipelineWS = ws
-				log.Printf("[Orchestrator] 使用沙箱工作空间: %s", ws.RootPath())
+				log.Printf("[Orchestrator] using sandbox workspace: %s", ws.RootPath())
 			}
 		}
 		if pipelineWS == nil {
 			pipelineWS = o.ws
-			log.Printf("[Orchestrator] 使用全局工作空间")
+			log.Printf("[Orchestrator] using global workspace")
 		}
 
 		// Build workspace context for coordination
 		workspaceContext := ""
 		if state.WorkspaceID != "" && stageName == "coordinate" {
 			workspaceContext = o.buildWorkspaceContext(state.WorkspaceID, state.ID)
-			log.Printf("[Orchestrator] 工作空间协调上下文: %d 字符", len(workspaceContext))
+			log.Printf("[Orchestrator] workspace coordination context: %d chars", len(workspaceContext))
 		}
 
 		// StreamCallback emits stage_stream events for SSE streaming
@@ -482,9 +636,12 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 			})
 		}
 
+		stageData := buildStageData(state.StageOutputs)
+		o.enrichStageData(state, pipelineWS, stageData)
+
 		stageInput := &pipeline.StageInput{
 			UserInput:        state.Input,
-			StageData:        buildStageData(state.StageOutputs),
+			StageData:        stageData,
 			WorkingDir:       o.workingDirForPipeline(state.ID),
 			HumanInputs:      state.HumanInputs,
 			Workspace:        pipelineWS,
@@ -495,7 +652,7 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 			UseAgent:         o.cfg.Pipeline.UseAgent,
 		}
 
-		log.Printf("[Orchestrator] 阶段输入准备完成: working_dir=%s, prev_stages=%d",
+		log.Printf("[Orchestrator] stage input ready: working_dir=%s, prev_stages=%d",
 			stageInput.WorkingDir, len(state.StageOutputs))
 
 		// Emit stage_start event.
@@ -503,6 +660,7 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 		state.Status = pipeline.StatusRunning
 		state.UpdatedAt = time.Now()
 		o.store.Save(state)
+		o.recordMetrics(state)
 
 		o.emit(PipelineEvent{
 			Type:       "stage_start",
@@ -513,23 +671,43 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 		})
 
 		// Execute stage.
-		log.Printf("[Orchestrator] 阶段 %s: 调用 Process()", stageName)
+		log.Printf("[Orchestrator] stage %s: calling Process()", stageName)
 		output, err := stage.Process(ctx, stageInput)
 		stageElapsed := time.Since(stageStartTime)
 
 		if err != nil {
-			log.Printf("[Orchestrator] 阶段 %s 失败 (耗时 %s): %v", stageName, stageElapsed, err)
+			log.Printf("[Orchestrator] stage %s failed (elapsed %s): %v", stageName, stageElapsed, err)
+			if ctx.Err() != nil {
+				state.Status = pipeline.StatusAborted
+				state.UpdatedAt = time.Now()
+				o.store.Save(state)
+				o.recordMetrics(state)
+				o.emit(PipelineEvent{
+					Type:       "pipeline_aborted",
+					PipelineID: state.ID,
+					Stage:      stageName,
+					Data:       state,
+					Timestamp:  time.Now(),
+				})
+				return
+			}
 			o.failPipeline(state, fmt.Sprintf("stage %s failed: %v", stageName, err))
 			return
 		}
 
-		log.Printf("[Orchestrator] 阶段 %s 成功 (耗时 %s): result=%s, confidence=%.2f",
+		log.Printf("[Orchestrator] stage %s completed (elapsed %s): result=%s, confidence=%.2f",
 			stageName, stageElapsed, pipeline.TruncateString(output.Result, 100), output.Confidence)
+
+		if output.Data == nil {
+			output.Data = make(map[string]interface{})
+		}
+		output.Data["_stage_duration_ms"] = stageElapsed.Milliseconds()
 
 		// Save output.
 		state.StageOutputs[stageName] = output
 		state.UpdatedAt = time.Now()
 		o.store.Save(state)
+		o.recordMetrics(state)
 
 		// --- Pre-compaction: prune old tool outputs ---
 		if o.cfg.Context.Compaction.PruneToolOutputs {
@@ -544,14 +722,14 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 		if o.cfg.Context.Compaction.Enabled && o.cfg.Context.Compaction.Auto {
 			totalTokens := pipeline.EstimateStageDataTokens(buildStageData(state.StageOutputs))
 			if overflowTokens := pipeline.IsOverflow(totalTokens, o.contextWindow, o.cfg); overflowTokens > 0 {
-				log.Printf("[Orchestrator] 上下文溢出 (%d tokens, 窗口 %d)，触发压缩", overflowTokens, o.contextWindow)
+				log.Printf("[Orchestrator] context overflow (%d tokens, window %d), triggering compaction", overflowTokens, o.contextWindow)
 				preserveTokens := pipeline.PreserveRecentTokens(
 					o.contextWindow,
 					o.cfg.Context.Compaction.Buffer,
 					o.cfg.Context.Compaction.PreserveRecentTokens,
 				)
 				if err := o.compactStagesAdaptive(ctx, state, activeStages, preserveTokens); err != nil {
-					log.Printf("[Orchestrator] 压缩失败: %v，继续使用原始上下文", err)
+					log.Printf("[Orchestrator] compaction failed: %v; continuing with original context", err)
 				}
 			}
 		}
@@ -588,57 +766,6 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 			Data:       output,
 			Timestamp:  time.Now(),
 		})
-
-		// Develop stage fix loop — react to build/test validation failures.
-		// When the develop stage detects that generated code fails to build or
-		// pass tests, rewind to the generate stage with error context so the
-		// LLM can produce corrected code. This shares the same fixLoop counter
-		// as the test-stage fix loop below, ensuring the total retry budget is
-		// respected across both stages.
-		if stageName == "develop" && o.cfg.Pipeline.EnableFixLoop && !o.cfg.Pipeline.UseAgent && output.Data != nil {
-			buildFailed, _ := output.Data["build_failed"].(bool)
-			testFailed, _ := output.Data["test_failed"].(bool)
-			if (buildFailed || testFailed) && fixLoop.ShouldRetry() {
-				// Combine build and test error context for the LLM
-				var errorParts []string
-				if br, ok := output.Data["build_result"].(string); ok && br != "" {
-					errorParts = append(errorParts, br)
-				}
-				if tr, ok := output.Data["test_result"].(string); ok && tr != "" {
-					errorParts = append(errorParts, tr)
-				}
-				combinedError := strings.Join(errorParts, "\n\n")
-
-				fixLoop.RecordAttempt(combinedError, "retrying from generate stage due to develop validation failure")
-				state.FixLoopCount = fixLoop.CurrentIteration
-
-				// Inject fix_loop_state into develop output so generate stage sees it
-				output.Data["fix_loop_state"] = map[string]interface{}{
-					"max_iterations":    fixLoop.MaxIterations,
-					"current_iteration": fixLoop.CurrentIteration,
-					"last_error":        fixLoop.LastError,
-					"last_fix":          fixLoop.LastFix,
-				}
-
-				log.Printf("[Orchestrator] Develop 阶段校验失败（构建=%v, 测试=%v），回退到 generate（第 %d/%d 次重试）",
-					buildFailed, testFailed, fixLoop.CurrentIteration, fixLoop.MaxIterations)
-
-				o.store.Save(state)
-
-				for j, s := range activeStages {
-					if s == "generate" {
-						i = j - 1
-						break
-					}
-				}
-				continue
-			}
-			// Retries exhausted but validation still failing
-			if (buildFailed || testFailed) && !fixLoop.ShouldRetry() {
-				fixLoopExhausted = true
-				log.Printf("[Orchestrator] Develop 阶段校验仍然失败，但重试次数已用完 (fix loop exhausted)")
-			}
-		}
 
 		// Test stage fix loop logic.
 		if stageName == "test" && o.cfg.Pipeline.EnableFixLoop && !o.cfg.Pipeline.UseAgent && output.TestResults != nil {
@@ -678,13 +805,14 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 						intervention = &pipeline.InterventionPoint{
 							StageName: stageName,
 							Type:      pipeline.InterventionApprove,
-							Message:   fmt.Sprintf("请确认「%s」阶段的执行结果", pipeline.StageLabel(stageName)),
+							Message:   fmt.Sprintf("Please confirm the %s stage result.", pipeline.StageLabel(stageName)),
 						}
 					}
 
 					state.Status = pipeline.StatusPaused
 					state.UpdatedAt = time.Now()
 					o.store.Save(state)
+					o.recordMetrics(state)
 
 					o.emit(PipelineEvent{
 						Type:       "stage_paused",
@@ -693,19 +821,58 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 						Data:       intervention,
 						Timestamp:  time.Now(),
 					})
-					log.Printf("[Orchestrator] 阶段 %s 暂停等待确认", stageName)
+					log.Printf("[Orchestrator] stage %s paused for confirmation", stageName)
 					return
 				}
 			}
 		}
 
-		if stageName == "develop" && o.sandboxMgr != nil {
-			if err := o.syncFilesToWorkspace(state); err != nil {
-				log.Printf("[Orchestrator] file sync warning after develop: %v", err)
-			}
-		}
-
 		if o.cfg.Pipeline.EnableIntervention && output.RequiresHumanReview {
+			if stageName == "deploy" && output.Data != nil {
+				if deployBlocked, _ := output.Data["deploy_blocked"].(bool); deployBlocked {
+					intervention := &pipeline.InterventionPoint{
+						StageName: "deploy",
+						Type:      pipeline.InterventionInput,
+						Message:   "Lint or tests failed; deploy is blocked. Fix checks and replay from the test stage.",
+						Data:      output.Data,
+					}
+					state.Status = pipeline.StatusPaused
+					state.UpdatedAt = time.Now()
+					o.store.Save(state)
+					o.recordMetrics(state)
+					o.emit(PipelineEvent{
+						Type:       "stage_paused",
+						PipelineID: state.ID,
+						Stage:      stageName,
+						Data:       intervention,
+						Timestamp:  time.Now(),
+					})
+					log.Printf("[Orchestrator] deploy paused because validation is blocked")
+					return
+				}
+				if setupRequired, _ := output.Data["git_setup_required"].(bool); setupRequired {
+					intervention := &pipeline.InterventionPoint{
+						StageName: "deploy",
+						Type:      pipeline.InterventionInput,
+						Message:   "Missing Git origin. Enter a GitHub repository URL or local-only to create a local commit only.",
+						Data:      output.Data,
+					}
+					state.Status = pipeline.StatusPaused
+					state.UpdatedAt = time.Now()
+					o.store.Save(state)
+					o.recordMetrics(state)
+					o.emit(PipelineEvent{
+						Type:       "stage_paused",
+						PipelineID: state.ID,
+						Stage:      stageName,
+						Data:       intervention,
+						Timestamp:  time.Now(),
+					})
+					log.Printf("[Orchestrator] deploy paused for git setup")
+					return
+				}
+			}
+
 			if _, hasInput := state.HumanInputs[stageName]; !hasInput {
 				intervention := stage.HumanIntervention()
 				if intervention == nil {
@@ -719,6 +886,7 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 				state.Status = pipeline.StatusPaused
 				state.UpdatedAt = time.Now()
 				o.store.Save(state)
+				o.recordMetrics(state)
 
 				o.emit(PipelineEvent{
 					Type:       "stage_paused",
@@ -731,32 +899,21 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 				return
 			}
 		}
+
+		// Deploy stage approved: perform git commit + push + PR.
+		if stageName == "deploy" {
+			o.executeDeployCommit(ctx, state, output)
+		}
 	}
 
 	// Pipeline completed -- check if fix loop was exhausted with validation failures.
-	log.Printf("[Orchestrator] ====== 流水线全部阶段执行完毕 ======")
-
-	if fixLoopExhausted {
-		log.Printf("[Orchestrator] 警告: 修复循环已耗尽，构建/测试仍然失败")
-		log.Printf("[Orchestrator] 跳过文件同步（校验未通过）")
-		state.Status = pipeline.StatusFailed
-		state.Error = fmt.Sprintf("fix loop exhausted after %d retries: build/test validation failed", fixLoop.MaxIterations)
-		state.UpdatedAt = time.Now()
-		o.store.Save(state)
-		o.emit(PipelineEvent{
-			Type:       "pipeline_failed",
-			PipelineID: state.ID,
-			Stage:      state.CurrentStage,
-			Data:       state,
-			Timestamp:  time.Now(),
-		})
-		return
-	}
+	log.Printf("[Orchestrator] ====== all pipeline stages complete ======")
 
 	// Normal completion -- sync modified files from sandbox back to the original workspace.
+	// Files remain in the sandbox until the full test/review/deploy sequence finishes.
 	if o.sandboxMgr != nil {
 		if err := o.syncFilesToWorkspace(state); err != nil {
-			log.Printf("[Orchestrator] 文件同步警告: %v", err)
+			log.Printf("[Orchestrator] file sync warning: %v", err)
 		}
 	}
 
@@ -764,7 +921,11 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 	state.UpdatedAt = time.Now()
 	o.store.Save(state)
 
-	log.Printf("[Orchestrator] 流水线完成: id=%s, 阶段数=%d", state.ID, len(state.StageOutputs))
+	// Record metrics for observability.
+	o.recordMetrics(state)
+	o.writeRunReport(state)
+
+	log.Printf("[Orchestrator] pipeline completed: id=%s, stages=%d", state.ID, len(state.StageOutputs))
 
 	o.emit(PipelineEvent{
 		Type:       "pipeline_complete",
@@ -781,6 +942,10 @@ func (o *Orchestrator) failPipeline(state *pipeline.PipelineState, errMsg string
 	state.UpdatedAt = time.Now()
 	o.store.Save(state)
 
+	// Record metrics even for failed pipelines.
+	o.recordMetrics(state)
+	o.writeRunReport(state)
+
 	o.emit(PipelineEvent{
 		Type:       "pipeline_failed",
 		PipelineID: state.ID,
@@ -788,6 +953,49 @@ func (o *Orchestrator) failPipeline(state *pipeline.PipelineState, errMsg string
 		Data:       map[string]string{"error": errMsg},
 		Timestamp:  time.Now(),
 	})
+}
+
+// enrichStageData injects reusable context discovered from skills, knowledge,
+// and cross-stack facts into every stage input.
+func (o *Orchestrator) enrichStageData(state *pipeline.PipelineState, ws *workspace.Workspace, data map[string]interface{}) {
+	if state == nil || data == nil {
+		return
+	}
+	requirement := pipeline.ExtractString(data, "user_story")
+	if requirement == "" {
+		requirement = state.Input
+	}
+	complexity := pipeline.ExtractString(data, "complexity")
+	if o.skills != nil {
+		matches := o.skills.MatchPatterns(requirement, complexity)
+		if len(matches) > 0 {
+			names := make([]string, 0, len(matches))
+			for _, m := range matches {
+				names = append(names, m.Name)
+			}
+			data["matched_pattern_skills"] = names
+			data["_pattern_skill_context"] = skill.PatternContext(matches)
+		}
+	}
+	if hits := pipeline.RecallKnowledge(ws, requirement, 3); len(hits) > 0 {
+		data["knowledge_recall_hits"] = hits
+		data["_knowledge_recall_context"] = pipeline.KnowledgeHitsContext(hits)
+	}
+	if facts, err := pipeline.NewCrossStackScanner(ws).Scan(); err == nil && facts != nil {
+		data["crossstack_facts"] = facts
+		data["crossstack_facts_summary"] = facts.Summary
+		data["_crossstack_facts_context"] = facts.PromptContext(6000)
+	}
+}
+
+func isApprovalInput(input string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(input))
+	switch normalized {
+	case "approved", "approve", "ok", "yes", "y", "agree", "confirm", "continue":
+		return true
+	default:
+		return false
+	}
 }
 
 // buildStageData flattens all stage outputs into a single map.
@@ -814,7 +1022,7 @@ func buildStageData(outputs map[string]*pipeline.StageOutput) map[string]interfa
 			}
 		}
 
-		// Not compacted — merge normally
+		// Not compacted 闂?merge normally
 		if output.Data != nil {
 			for k, v := range output.Data {
 				data[k] = v
@@ -827,8 +1035,8 @@ func buildStageData(outputs map[string]*pipeline.StageOutput) map[string]interfa
 		if output.TestResults != nil {
 			data["test_results"] = output.TestResults
 			data["test_total"] = output.TestResults.Total
-			data["test_passed"] = output.TestResults.Passed
-			data["test_failed"] = output.TestResults.Failed
+			data["test_passed_count"] = output.TestResults.Passed
+			data["test_failed_count"] = output.TestResults.Failed
 		}
 	}
 
@@ -854,6 +1062,45 @@ func (o *Orchestrator) workingDirForPipeline(pipelineID string) string {
 	return ""
 }
 
+func (o *Orchestrator) workspaceForPipeline(state *pipeline.PipelineState) *workspace.Workspace {
+	if state == nil {
+		return nil
+	}
+	if o.sandboxMgr != nil {
+		if ws, err := o.sandboxMgr.Get(state.ID); err == nil {
+			return ws
+		}
+	}
+	if state.WorkspaceID != "" && o.wsMgr != nil {
+		if meta := o.wsMgr.Get(state.WorkspaceID); meta != nil {
+			if ws, err := workspace.New(meta.Path); err == nil {
+				return ws
+			}
+		}
+	}
+	return o.ws
+}
+
+func (o *Orchestrator) writeRunReport(state *pipeline.PipelineState) {
+	ws := o.workspaceForPipeline(state)
+	if ws == nil {
+		log.Printf("[Orchestrator] Run report skipped: workspace unavailable")
+		return
+	}
+	var metrics *pipeline.MetricsRecord
+	if o.metrics != nil {
+		if m, ok := o.metrics.Get(state.ID); ok {
+			metrics = m
+		}
+	}
+	summary, err := pipeline.WriteRunReport(ws, state, metrics)
+	if err != nil {
+		log.Printf("[Orchestrator] Run report failed: %v", err)
+		return
+	}
+	log.Printf("[Orchestrator] Run report generated: %s", summary.Path)
+}
+
 // Chat performs a simple LLM chat without pipeline involvement.
 func (o *Orchestrator) Chat(ctx context.Context, message string) (string, error) {
 	systemPrompt := "You are a helpful AI assistant for software development. You help users understand requirements, plan implementations, and answer technical questions."
@@ -866,7 +1113,7 @@ func (o *Orchestrator) Chat(ctx context.Context, message string) (string, error)
 
 // NewOrchestratorFromConfig is a convenience constructor that creates all
 // dependencies from config and returns a ready-to-use Orchestrator.
-func NewOrchestratorFromConfig(cfg *config.Config) (*Orchestrator, *pipeline.PipelineStore, *wsmanager.Manager, error) {
+func NewOrchestratorFromConfig(cfg *config.Config) (*Orchestrator, PipelineStore, WorkspaceManager, MetricsStore, error) {
 	// Create LLM client.
 	llmClient := llm.NewClient(
 		cfg.Model.APIKey,
@@ -882,11 +1129,28 @@ func NewOrchestratorFromConfig(cfg *config.Config) (*Orchestrator, *pipeline.Pip
 		ws, _ = workspace.New(cfg.Workspace.Root)
 	}
 
-	// Create pipeline store.
-	store, err := pipeline.NewPipelineStore(cfg.Storage.PipelineDir)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to create pipeline store: %w", err)
+	// Open SQLite database.
+	dbPath := cfg.Storage.KnowledgeDB
+	if dbPath == "" {
+		dbPath = "./data/knowledge.db"
 	}
+	db, err := storage.Open(dbPath)
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("failed to open database: %w", err)
+	}
+
+	// Migrate existing data from JSON files (one-time, skips if already done).
+	if migrated, err := storage.MigratePipelinesFromFiles(db, cfg.Storage.PipelineDir); err == nil && migrated > 0 {
+		log.Printf("[Orchestrator] Migrated %d pipelines from JSON files to SQLite", migrated)
+	}
+	if migrated, err := storage.MigrateWorkspacesFromJSON(db, cfg.Storage.PipelineDir); err == nil && migrated > 0 {
+		log.Printf("[Orchestrator] Migrated %d workspaces from JSON to SQLite", migrated)
+	}
+
+	// Create SQLite-backed stores.
+	pipelineStore := storage.NewPipelineDBStore(db)
+	metricsStore := storage.NewMetricsDBStore(db)
+	wsStore := storage.NewWorkspaceDBStore(db)
 
 	// Create sandbox manager.
 	var sandboxMgr *sandbox.Manager
@@ -906,12 +1170,11 @@ func NewOrchestratorFromConfig(cfg *config.Config) (*Orchestrator, *pipeline.Pip
 		permHandler = permission.NewHandler(timeout)
 	}
 
-	// Create orchestrator.
-	wsMgr := wsmanager.NewManager(cfg.Storage.PipelineDir)
-	orch := New(store, llmClient, ws, cfg, sandboxMgr, wsMgr, permHandler)
+	// Create orchestrator with SQLite-backed stores.
+	orch := New(pipelineStore, llmClient, ws, cfg, sandboxMgr, wsStore, permHandler, metricsStore)
+	orch.backfillMetrics()
 
 	// Wire permission handler OnRequest callback to emit SSE events.
-	// Also wire the checker for always-cascade support.
 	if permHandler != nil && ws != nil {
 		permHandler.SetChecker(ws.PermissionChecker())
 		permHandler.OnRequest = func(req *permission.Request) {
@@ -924,7 +1187,40 @@ func NewOrchestratorFromConfig(cfg *config.Config) (*Orchestrator, *pipeline.Pip
 		}
 	}
 
-	return orch, store, wsMgr, nil
+	return orch, pipelineStore, wsStore, metricsStore, nil
+}
+
+// BackfillMetrics rebuilds monitoring records from persisted pipeline state.
+func (o *Orchestrator) BackfillMetrics() {
+	o.backfillMetrics()
+}
+
+// backfillMetrics rebuilds monitoring records from persisted pipeline state.
+// Older runs may exist in the pipeline table without a matching metrics row,
+// especially after migrating from JSON files or before metrics recording was
+// enabled for every stage transition.
+func (o *Orchestrator) backfillMetrics() {
+	if o.metrics == nil || o.store == nil {
+		return
+	}
+
+	states, err := o.store.List()
+	if err != nil {
+		log.Printf("[Orchestrator] Metrics backfill skipped: %v", err)
+		return
+	}
+
+	count := 0
+	for _, state := range states {
+		if state == nil || state.ID == "" {
+			continue
+		}
+		o.recordMetrics(state)
+		count++
+	}
+	if count > 0 {
+		log.Printf("[Orchestrator] Metrics backfilled from %d persisted pipelines", count)
+	}
 }
 
 // buildWorkspaceContext collects data from other pipelines in the same workspace
@@ -936,7 +1232,7 @@ func (o *Orchestrator) buildWorkspaceContext(workspaceID, excludePipelineID stri
 	}
 
 	var context strings.Builder
-	context.WriteString("当前工作空间有以下正在进行的任务：\n")
+	context.WriteString("## Active workspace pipelines\n\nThe following pipelines are running or paused in this workspace. Use them to avoid conflicting edits and coordinate related work.\n\n")
 
 	count := 0
 	for _, p := range allPipelines {
@@ -953,7 +1249,7 @@ func (o *Orchestrator) buildWorkspaceContext(workspaceID, excludePipelineID stri
 		count++
 
 		// Get task summary from clarify stage
-		taskSummary := "未知任务"
+		taskSummary := "Unknown task"
 		if clarifyOut, exists := p.StageOutputs["clarify"]; exists && clarifyOut != nil {
 			if us, ok := clarifyOut.Data["user_story"]; ok {
 				taskSummary = fmt.Sprintf("%v", us)
@@ -977,12 +1273,12 @@ func (o *Orchestrator) buildWorkspaceContext(workspaceID, excludePipelineID stri
 			}
 		}
 
-		context.WriteString(fmt.Sprintf("- 任务%d: %s\n", count, taskSummary))
+		context.WriteString(fmt.Sprintf("- Task %d: %s\n", count, taskSummary))
 		if len(files) > 0 {
-			context.WriteString(fmt.Sprintf("  涉及文件: %v\n", files))
+			context.WriteString(fmt.Sprintf("  Files: %v\n", files))
 		}
 		context.WriteString(fmt.Sprintf("  Pipeline ID: %s\n", p.ID))
-		context.WriteString(fmt.Sprintf("  当前阶段: %s\n", p.CurrentStage))
+		context.WriteString(fmt.Sprintf("  Current stage: %s\n", p.CurrentStage))
 	}
 
 	if count == 0 {
@@ -1032,33 +1328,33 @@ func (o *Orchestrator) syncFilesToWorkspace(state *pipeline.PipelineState) error
 	}
 
 	if len(modifiedFiles) == 0 {
-		log.Printf("[Orchestrator] 没有需要同步的文件")
+		log.Printf("[Orchestrator] no files to sync")
 		return nil
 	}
 
-	log.Printf("[Orchestrator] 开始同步 %d 个文件到源工作空间: %s", len(modifiedFiles), targetWS.RootPath())
+	log.Printf("[Orchestrator] syncing %d files to workspace: %s", len(modifiedFiles), targetWS.RootPath())
 
 	var errors []string
 	for path := range modifiedFiles {
 		result, err := sandboxWS.ReadFile(path)
 		if err != nil {
-			errors = append(errors, fmt.Sprintf("%s: 从沙盒读取失败: %v", path, err))
+			errors = append(errors, fmt.Sprintf("%s: failed to read from sandbox: %v", path, err))
 			continue
 		}
 
 		if err := targetWS.WriteFile(path, []byte(result.Content)); err != nil {
-			errors = append(errors, fmt.Sprintf("%s: 写入源工作空间失败: %v", path, err))
+			errors = append(errors, fmt.Sprintf("%s: failed to write to target workspace: %v", path, err))
 			continue
 		}
 
-		log.Printf("[Orchestrator] 已同步: %s (%d bytes)", path, result.Size)
+		log.Printf("[Orchestrator] synced file: %s (%d bytes)", path, result.Size)
 	}
 
 	if len(errors) > 0 {
 		return fmt.Errorf("sync errors: %s", strings.Join(errors, "; "))
 	}
 
-	log.Printf("[Orchestrator] 文件同步完成: %d 个文件已写入 %s", len(modifiedFiles), targetWS.RootPath())
+	log.Printf("[Orchestrator] file sync complete: %d files written to %s", len(modifiedFiles), targetWS.RootPath())
 	return nil
 }
 
@@ -1074,7 +1370,7 @@ func (o *Orchestrator) initContextWindow() {
 	defer cancel()
 
 	o.contextWindow = o.llm.FetchModelContextWindow(ctx, defaultWindow)
-	log.Printf("[Orchestrator] 模型上下文窗口: %d tokens", o.contextWindow)
+	log.Printf("[Orchestrator] model context window: %d tokens", o.contextWindow)
 }
 
 // compactStages performs context compaction on the pipeline state.
@@ -1097,11 +1393,11 @@ func (o *Orchestrator) compactStages(ctx context.Context, state *pipeline.Pipeli
 	// 2. Select head/tail split.
 	head, _ := pipeline.Select(state.StageOutputs, completedStages, cfg.TailStages)
 	if len(head) == 0 {
-		log.Printf("[Orchestrator] 无可压缩的阶段")
+		log.Printf("[Orchestrator] no stages available for compaction")
 		return nil
 	}
 
-	log.Printf("[Orchestrator] 压缩阶段: head=%v, tail_stages=%d", head, cfg.TailStages)
+	log.Printf("[Orchestrator] compacting stages: head=%v, tail_stages=%d", head, cfg.TailStages)
 
 	// 3. Find previous summary for incremental update.
 	previousSummary := ""
@@ -1146,7 +1442,7 @@ func (o *Orchestrator) compactStages(ctx context.Context, state *pipeline.Pipeli
 		Timestamp: time.Now(),
 	})
 
-	log.Printf("[Orchestrator] 压缩完成: head=%v, summary=%d chars", head, len(summary))
+	log.Printf("[Orchestrator] compaction complete: head=%v, summary=%d chars", head, len(summary))
 	return nil
 }
 
@@ -1167,11 +1463,11 @@ func (o *Orchestrator) compactStagesAdaptive(ctx context.Context, state *pipelin
 	// 2. Select head/tail split using token budget.
 	head, _ := pipeline.SelectByTokenBudget(state.StageOutputs, completedStages, preserveTokens)
 	if len(head) == 0 {
-		log.Printf("[Orchestrator] 无可压缩的阶段 (preserve_budget=%d)", preserveTokens)
+		log.Printf("[Orchestrator] no stages available for adaptive compaction (preserve_budget=%d)", preserveTokens)
 		return nil
 	}
 
-	log.Printf("[Orchestrator] 自适应压缩: head=%v, preserve_budget=%d", head, preserveTokens)
+	log.Printf("[Orchestrator] adaptive compaction: head=%v, preserve_budget=%d", head, preserveTokens)
 
 	// 3. Find previous summary for incremental update.
 	previousSummary := ""
@@ -1210,14 +1506,238 @@ func (o *Orchestrator) compactStagesAdaptive(ctx context.Context, state *pipelin
 		Type:       "compaction",
 		PipelineID: state.ID,
 		Data: map[string]string{
-			"head_stages":    strings.Join(head, ","),
-			"summary_len":    fmt.Sprintf("%d", len(summary)),
+			"head_stages":     strings.Join(head, ","),
+			"summary_len":     fmt.Sprintf("%d", len(summary)),
 			"preserve_tokens": fmt.Sprintf("%d", preserveTokens),
-			"method":         "adaptive",
+			"method":          "adaptive",
 		},
 		Timestamp: time.Now(),
 	})
 
-	log.Printf("[Orchestrator] 自适应压缩完成: head=%v, summary=%d chars", head, len(summary))
+	log.Printf("[Orchestrator] adaptive compaction complete: head=%v, summary=%d chars", head, len(summary))
 	return nil
+}
+
+// recordMetrics builds a MetricsRecord from pipeline state and saves it.
+func (o *Orchestrator) recordMetrics(state *pipeline.PipelineState) {
+	if o.metrics == nil {
+		return
+	}
+
+	record := &pipeline.MetricsRecord{
+		PipelineID:  state.ID,
+		Input:       pipeline.TruncateString(state.Input, 200),
+		Status:      string(state.Status),
+		CreatedAt:   state.CreatedAt,
+		CompletedAt: state.UpdatedAt,
+	}
+	if record.CompletedAt.IsZero() {
+		record.CompletedAt = time.Now()
+	}
+
+	// Aggregate per-stage metrics from stage outputs in pipeline order.
+	var totalTokens int
+	var totalCost float64
+	var totalDuration int64
+
+	stageOrder := state.ActiveStages
+	if len(stageOrder) == 0 {
+		stageOrder = pipeline.StageNames()
+	}
+	for _, stageName := range stageOrder {
+		output := state.StageOutputs[stageName]
+		if output == nil {
+			continue
+		}
+		data := output.Data
+		if data == nil {
+			data = map[string]interface{}{}
+		}
+
+		tokens := pipeline.ExtractInt(data, "_tokens")
+		modelDurationMs := int64(pipeline.ExtractInt(data, "_duration_ms"))
+		stageDurationMs := int64(pipeline.ExtractInt(data, "_stage_duration_ms"))
+		durationMs := stageDurationMs
+		if durationMs == 0 {
+			durationMs = modelDurationMs
+		}
+		var cost float64
+		if v, ok := data["_cost"].(float64); ok {
+			cost = v
+		}
+		modelCalls := pipeline.ExtractInt(data, "_model_calls")
+
+		totalTokens += tokens
+		totalCost += cost
+		totalDuration += durationMs
+
+		record.Stages = append(record.Stages, pipeline.MetricsStage{
+			Stage:      stageName,
+			Tokens:     tokens,
+			DurationMs: durationMs,
+			Cost:       cost,
+			ModelCalls: modelCalls,
+		})
+	}
+
+	record.TotalTokens = totalTokens
+	record.TotalCost = totalCost
+	record.TotalDuration = totalDuration
+
+	o.metrics.Record(record)
+	log.Printf("[Orchestrator] Metrics recorded: pipeline=%s tokens=%d cost=$%.4f duration=%dms",
+		state.ID, totalTokens, totalCost, totalDuration)
+}
+
+// executeDeployCommit handles git commit, push, and PR creation after deploy approval.
+// The user's chosen deploy action is read from HumanInputs to determine what to execute.
+func (o *Orchestrator) executeDeployCommit(ctx context.Context, state *pipeline.PipelineState, output *pipeline.StageOutput) {
+	if output == nil || output.Data == nil {
+		log.Printf("[Orchestrator] Deploy output is nil, skipping commit")
+		return
+	}
+	if ready, _ := output.Data["deploy_ready"].(bool); !ready {
+		log.Printf("[Orchestrator] Deploy output is not ready for commit, skipping")
+		return
+	}
+
+	workingDir := o.workingDirForPipeline(state.ID)
+	if workingDir == "" {
+		log.Printf("[Orchestrator] No working directory for deploy commit")
+		return
+	}
+
+	// Get the deploy stage to access Commit/CreatePullRequest methods.
+	deployStage, ok := o.stages["deploy"]
+	if !ok {
+		log.Printf("[Orchestrator] Deploy stage not registered")
+		return
+	}
+	deploy := deployStage.(*pipeline.DeployStage)
+
+	// Extract commit message from deploy output.
+	commitMsg, _ := output.Data["commit_message"].(string)
+	if commitMsg == "" {
+		commitMsg = fmt.Sprintf("feat: automated change via super-individual pipeline %s", state.ID)
+	}
+
+	// Determine user's chosen deploy action.
+	// Default to commit-push-pr for backward compatibility.
+	choice := "commit-push-pr"
+	if deployChoice, ok := state.HumanInputs["deploy_choice"]; ok && deployChoice != "" {
+		choice = deployChoice
+	} else if input, ok := state.HumanInputs["deploy"]; ok {
+		switch {
+		case input == "approved", input == "":
+			choice = "commit-push-pr"
+		case strings.Contains(input, "skip"):
+			choice = "skip"
+		case strings.Contains(input, "commit-only"):
+			choice = "commit-only"
+		case strings.Contains(input, "commit-push-pr"):
+			choice = "commit-push-pr"
+		case strings.Contains(input, "commit-push"):
+			choice = "commit-push"
+		}
+	}
+
+	log.Printf("[Orchestrator] Deploy action: %s", choice)
+
+	var commitSHA, branchName string
+
+	switch choice {
+	case "skip":
+		log.Printf("[Orchestrator] skipping Git operations")
+		output.Data["deploy_skipped"] = true
+		state.UpdatedAt = time.Now()
+		o.store.Save(state)
+		o.emit(PipelineEvent{
+			Type:       "deploy_skipped",
+			PipelineID: state.ID,
+			Stage:      "deploy",
+			Data:       map[string]string{"message": "User skipped Git operations"},
+			Timestamp:  time.Now(),
+		})
+		return
+
+	case "commit-only":
+		var err error
+		commitSHA, branchName, err = deploy.CommitOnly(ctx, workingDir, commitMsg, state.ID)
+		if err != nil {
+			log.Printf("[Orchestrator] Deploy commit-only failed: %v", err)
+			o.emit(PipelineEvent{
+				Type:       "deploy_commit_failed",
+				PipelineID: state.ID,
+				Stage:      "deploy",
+				Data:       map[string]string{"error": err.Error()},
+				Timestamp:  time.Now(),
+			})
+			return
+		}
+		log.Printf("[Orchestrator] Deploy committed (local only): sha=%s branch=%s", commitSHA, branchName)
+
+	case "commit-push":
+		var err error
+		commitSHA, branchName, err = deploy.CommitAndPush(ctx, workingDir, commitMsg, state.ID)
+		if err != nil {
+			log.Printf("[Orchestrator] Deploy commit-push failed: %v", err)
+			o.emit(PipelineEvent{
+				Type:       "deploy_commit_failed",
+				PipelineID: state.ID,
+				Stage:      "deploy",
+				Data:       map[string]string{"error": err.Error()},
+				Timestamp:  time.Now(),
+			})
+			return
+		}
+		log.Printf("[Orchestrator] Deploy committed and pushed: sha=%s branch=%s", commitSHA, branchName)
+
+	default: // "commit-push-pr"
+		var err error
+		commitSHA, branchName, err = deploy.Commit(ctx, workingDir, commitMsg, state.ID)
+		if err != nil {
+			log.Printf("[Orchestrator] Deploy commit failed: %v", err)
+			o.emit(PipelineEvent{
+				Type:       "deploy_commit_failed",
+				PipelineID: state.ID,
+				Stage:      "deploy",
+				Data:       map[string]string{"error": err.Error()},
+				Timestamp:  time.Now(),
+			})
+			return
+		}
+		log.Printf("[Orchestrator] Deploy committed: sha=%s branch=%s", commitSHA, branchName)
+
+		// Create Pull Request.
+		title := fmt.Sprintf("feat: %s", pipeline.TruncateString(state.Input, 80))
+		body := commitMsg
+		prURL, prErr := deploy.CreatePullRequest(ctx, workingDir, title, body, branchName)
+		if prErr != nil {
+			log.Printf("[Orchestrator] PR creation failed (non-fatal): %v", prErr)
+		}
+		if prURL != "" {
+			output.Data["pr_url"] = prURL
+		}
+	}
+
+	// Update deploy stage output.
+	output.Data["commit_sha"] = commitSHA
+	output.Data["branch"] = branchName
+	output.Data["deploy_action"] = choice
+	state.UpdatedAt = time.Now()
+	o.store.Save(state)
+
+	log.Printf("[Orchestrator] Deploy complete: action=%s sha=%s branch=%s", choice, commitSHA, branchName)
+	o.emit(PipelineEvent{
+		Type:       "deploy_committed",
+		PipelineID: state.ID,
+		Stage:      "deploy",
+		Data: map[string]string{
+			"commit_sha":    commitSHA,
+			"branch":        branchName,
+			"deploy_action": choice,
+			"pr_url":        "",
+		},
+		Timestamp: time.Now(),
+	})
 }

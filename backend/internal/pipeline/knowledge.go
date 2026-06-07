@@ -70,9 +70,9 @@ func (s *KnowledgeStage) Process(ctx context.Context, input *StageInput) (*Stage
 	s.appendToCumulativeKnowledge(ws, doc)
 
 	return &StageOutput{
-		Result:     fmt.Sprintf("Knowledge captured to %s", knowledgePath),
-		Data:       map[string]interface{}{"knowledge_path": knowledgePath, "patterns": patterns},
-		Confidence: 0.9,
+		Result:        fmt.Sprintf("Knowledge captured to %s", knowledgePath),
+		Data:          map[string]interface{}{"knowledge_path": knowledgePath, "patterns": patterns},
+		Confidence:    0.9,
 		FilesModified: []string{knowledgePath},
 	}, nil
 }
@@ -109,11 +109,12 @@ func (s *KnowledgeStage) extractPatterns(data map[string]interface{}) *knowledge
 	p.SolutionPattern = s.buildSolutionPattern(data)
 
 	// Test results
-	testPassed, _ := data["test_passed"].(float64)
-	testFailed, _ := data["test_failed"].(float64)
+	p.TestPassed = ExtractInt(data, "test_passed_count")
+	p.TestFailed = ExtractInt(data, "test_failed_count")
+	if p.TestPassed == 0 && p.TestFailed == 0 {
+		p.TestFailed = ExtractInt(data, "test_failed")
+	}
 	testCoverage, _ := data["test_coverage"].(float64)
-	p.TestPassed = int(testPassed)
-	p.TestFailed = int(testFailed)
 	p.TestCoverage = float32(testCoverage)
 
 	return p

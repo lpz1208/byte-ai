@@ -6,10 +6,10 @@ server:
     - "http://localhost:5173"
 
 model:
-  provider: "deepseek"
-  api_key: "sk-db14c8e8f2a84b35871ab0d9b323de17"
-  base_url: "https://api.deepseek.com/v1"
-  model: "deepseek-v4-flash"
+  provider: "glm"
+  api_key: "2d8e511293aa45d38cb6595ab23392ab.AW2D2lC3HXzbAwMt"
+  base_url: "https://open.bigmodel.cn/api/anthropic"
+  model: "glm-4.7"
   max_tokens: 16384
   temperature: 0.2
 

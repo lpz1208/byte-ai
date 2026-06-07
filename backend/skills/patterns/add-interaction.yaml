@@ -1,0 +1,26 @@
+name: add_interaction
+label: 新增交互
+description: 新增按钮、点赞、收藏、切换等交互，并处理状态更新、幂等、错误反馈和测试。
+keywords:
+  - interaction
+  - button
+  - like
+  - favorite
+  - toggle
+  - 交互
+  - 点赞
+  - 收藏
+  - 按钮
+affected_stages:
+  - plan
+  - locate
+  - generate
+  - test
+context_strategy: 优先扫描现有交互组件、状态管理、API mutation、错误提示和测试数据。
+generation_policy: 交互必须接入真实状态流，避免只改视觉；涉及后端 mutation 时要考虑幂等。
+testing_policy: 覆盖初始状态、点击后状态、失败反馈；缺少 lint/test 脚本时阻塞。
+required_artifacts:
+  - UI event handler
+  - state update
+  - API mutation
+  - mock/test data

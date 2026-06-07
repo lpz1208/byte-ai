@@ -16,19 +16,35 @@ export function DeletePipeline(arg1:string):Promise<void>;
 
 export function DeleteWorkspace(arg1:string):Promise<void>;
 
+export function GetCrossStackFacts(arg1:string):Promise<Record<string, any>>;
+
+export function GetKnowledgeRecall(arg1:string):Promise<Array<Record<string, any>>>;
+
+export function GetMetricsSummary():Promise<Record<string, any>>;
+
+export function GetPipelineMetrics(arg1:string):Promise<Record<string, any>>;
+
 export function GetPipelineStatus(arg1:string):Promise<main.Pipeline>;
+
+export function GetRunReport(arg1:string):Promise<Record<string, any>>;
 
 export function Greet(arg1:string):Promise<string>;
 
 export function InjectPipelineInput(arg1:string,arg2:string,arg3:string):Promise<void>;
 
+export function ListMetrics():Promise<Array<Record<string, any>>>;
+
 export function ListPipelines(arg1:string):Promise<Array<main.Pipeline>>;
+
+export function ListSkills():Promise<Record<string, any>>;
 
 export function ListWorkspaceFiles(arg1:string):Promise<Array<main.WorkspaceFile>>;
 
 export function ListWorkspaces():Promise<Array<main.Workspace>>;
 
 export function ReadWorkspaceFile(arg1:string,arg2:string):Promise<main.WorkspaceFileContent>;
+
+export function ReplayPipeline(arg1:string,arg2:string,arg3:string):Promise<main.Pipeline>;
 
 export function ResumePipeline(arg1:string):Promise<void>;
 

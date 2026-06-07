@@ -1,0 +1,37 @@
+{
+  "id": "45507de4-fe51-435a-8e81-78741c72deac",
+  "status": "failed",
+  "current_stage": "clarify",
+  "input": "使用vue搭建一个网页，自由发挥，并给出一个启动的文档",
+  "stage_outputs": {
+    "coordinate": {
+      "result": "工作空间协调完成。输入: 使用vue搭建一个网页，自由发挥，并给出一个启动的文档",
+      "data": {
+        "file_tree": "",
+        "project_context": "",
+        "workspace_context": ""
+      },
+      "confidence": 1,
+      "requires_human_review": false
+    }
+  },
+  "human_inputs": {},
+  "active_stages": [
+    "coordinate",
+    "clarify",
+    "design",
+    "plan",
+    "locate",
+    "generate",
+    "develop",
+    "test",
+    "review",
+    "deploy",
+    "knowledge"
+  ],
+  "fix_loop_count": 0,
+  "created_at": "2026-06-04T18:25:32.9308097+08:00",
+  "updated_at": "2026-06-04T18:25:36.7335137+08:00",
+  "error": "stage clarify failed: clarify: LLM call failed: failed to send request: Post \"https://api.deepseek.com/v1/chat/completions\": EOF",
+  "workspace_id": "ws-9"
+}

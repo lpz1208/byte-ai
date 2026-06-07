@@ -32,6 +32,14 @@ export const usePipelineStore = defineStore('pipeline', () => {
     }
   }
 
+  function ensureActiveStage(p: Pipeline, stage?: string) {
+    if (!stage) return
+    const stages = p.active_stages || []
+    if (!stages.includes(stage)) {
+      ;(p as any).active_stages = [...stages, stage]
+    }
+  }
+
   // ---- SSE event handling ----
 
   function handleEvent(event: PipelineEvent) {
@@ -57,6 +65,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
 
       case 'stage_start':
         p.current_stage = event.stage || p.current_stage
+        ensureActiveStage(p, event.stage)
         p.status = 'running'
         p.updated_at = new Date().toISOString()
         break
@@ -74,6 +83,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
       case 'stage_paused':
         p.status = 'paused'
         if (event.stage) p.current_stage = event.stage
+        ensureActiveStage(p, event.stage)
         // 不覆盖 stage_outputs — stage_complete 事件已经在之前发出了正确的输出数据
         p.updated_at = new Date().toISOString()
         break
@@ -98,13 +108,16 @@ export const usePipelineStore = defineStore('pipeline', () => {
         if (data.stage) p.current_stage = data.stage
         if (data.error) p.error = data.error
         if (data.workspace_id) (p as any).workspace_id = data.workspace_id
+        if (data.active_stages && Array.isArray(data.active_stages)) {
+          ;(p as any).active_stages = data.active_stages
+        }
         // 补齐已有的 stage_outputs
         if (data.stage_outputs && typeof data.stage_outputs === 'object') {
+          const nextOutputs: Record<string, any> = {}
           for (const [name, output] of Object.entries(data.stage_outputs)) {
-            if (!p.stage_outputs[name]) {
-              p.stage_outputs[name] = completedOutput(name, output)
-            }
+            nextOutputs[name] = completedOutput(name, output)
           }
+          p.stage_outputs = nextOutputs as any
         }
         p.updated_at = new Date().toISOString()
         console.log('[PipelineStore] Catchup applied:', data.status, 'stage:', data.stage, 'outputs:', Object.keys(data.stage_outputs || {}))
@@ -128,6 +141,9 @@ export const usePipelineStore = defineStore('pipeline', () => {
     try {
       const fresh = await pipelineApi.getStatus(id)
       ensureOutputs(fresh)
+      const fullStages = new Set([...(fresh.active_stages || []), ...Object.keys(fresh.stage_outputs || {})])
+      if (fresh.current_stage) fullStages.add(fresh.current_stage)
+      ;(fresh as any).active_stages = Array.from(fullStages)
       // Preserve workspace_id: the status API might omit it
       const old = pipelines.value[id]
       if (!fresh.workspace_id && old?.workspace_id) {
@@ -200,6 +216,14 @@ export const usePipelineStore = defineStore('pipeline', () => {
     await pipelineApi.resume(currentPipelineId.value)
   }
 
+  async function replayPipeline(stage: string, input = '') {
+    if (!currentPipelineId.value) return
+    const fresh = await pipelineApi.replay(currentPipelineId.value, stage, input)
+    ensureOutputs(fresh)
+    pipelines.value[fresh.id] = fresh
+    currentPipelineId.value = fresh.id
+  }
+
   async function deletePipeline(id: string) {
     await pipelineApi.delete(id)
     delete pipelines.value[id]
@@ -240,7 +264,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
     currentPipeline, isRunning, isPaused, isCompleted, isFailed,
     startPipeline, refreshPipeline, loadPipelines, loadPipelinesByWorkspace,
     getPipelinesForWorkspace,
-    injectInput, resumePipeline, deletePipeline, abortPipeline,
+    injectInput, resumePipeline, replayPipeline, deletePipeline, abortPipeline,
     connectEventClient, disconnectEventClient, clearEvents,
     setCurrentPipeline
   }

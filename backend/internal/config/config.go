@@ -131,6 +131,7 @@ type PipelineConfig struct {
 	EnableFixLoop      bool     `yaml:"enable_fix_loop"`
 	EnableIntervention bool     `yaml:"enable_intervention"`
 	UseAgent           bool     `yaml:"use_agent"`
+	AgentMaxSteps      int      `yaml:"agent_max_steps"` // ReAct Agent 最大步骤数, 默认 30
 }
 
 // FixLoopConfig controls the automatic fix-loop behavior when code generation fails.
@@ -216,6 +217,7 @@ func Default() *Config {
 			EnableFixLoop:      true,
 			EnableIntervention: true,
 			UseAgent:           false,
+			AgentMaxSteps:      30,
 		},
 		FixLoop: FixLoopConfig{
 			Enabled:       true,

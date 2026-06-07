@@ -50,7 +50,8 @@ func (s *TestStage) HumanIntervention() *InterventionPoint {
 
 // Process executes the test stage.
 func (s *TestStage) Process(ctx context.Context, input *StageInput) (*StageOutput, error) {
-	log.Printf("[Test] ====== 测试阶段开始 ======")
+	log.Printf("[Test] ====== test stage start ======")
+	BeginModelMetrics(s.einoModel)
 
 	select {
 	case <-ctx.Done():
@@ -69,54 +70,89 @@ func (s *TestStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 		workingDir = ws.RootPath()
 	}
 	if workingDir == "" {
-		log.Printf("[Test] 错误: 没有工作目录")
+		log.Printf("[Test] error: no working directory")
 		return nil, fmt.Errorf("test: no working directory")
 	}
 
-	log.Printf("[Test] 工作目录: %s", workingDir)
+	log.Printf("[Test] working directory: %s", workingDir)
 
-	// Determine test command
+	// Step 1: Run lint if available.
+	var lintOutput string
+	lintPassed := true
+	lintBlocked := false
+	lintStatus := "passed"
+	lintCmd := s.detectLintCommand(workingDir)
+	if lintCmd != "" {
+		log.Printf("[Test] ====== running lint ======")
+		lintOut, lintErr := s.runTests(ctx, workingDir, lintCmd)
+		lintOutput = lintOut
+		lintPassed = lintErr == nil
+		if !lintPassed {
+			lintStatus = "failed"
+		}
+		log.Printf("[Test] lint complete: passed=%v, output_len=%d", lintPassed, len(lintOutput))
+	} else {
+		log.Printf("[Test] no lint command detected, marking lint as skipped")
+		lintStatus = "skipped"
+	}
+
+	// Step 2: Determine test command.
 	testCmd := s.detectTestCommand(workingDir)
-	log.Printf("[Test] 检测到测试命令: %s", testCmd)
+	log.Printf("[Test] detected test command: %s", testCmd)
 
-	// If no test command is available (e.g. package.json has no "test" script),
-	// report success with a note instead of failing.
+	// If no test command is available, mark it as skipped instead of failing.
 	if testCmd == "" {
-		log.Printf("[Test] 没有可用的测试命令，跳过测试阶段")
+		log.Printf("[Test] no test command detected, marking tests as skipped")
+		data := AttachModelMetrics(map[string]interface{}{
+			"test_command": "",
+			"test_output":  "No test command detected. Automated tests were skipped.",
+			"lint_command": lintCmd,
+			"lint_output":  TruncateString(lintOutput, 2000),
+			"lint_passed":  lintPassed,
+			"lint_blocked": lintBlocked,
+			"lint_status":  lintStatus,
+			"test_blocked": false,
+			"test_passed":  true,
+			"test_status":  "skipped",
+		}, s.einoModel)
 		return &StageOutput{
-			Result: "Tests: skipped (no test command available)",
-			Data: map[string]interface{}{
-				"test_command": "",
-				"test_output":  "No test command detected in this project. To enable testing, add a \"test\" script to package.json or include go.mod/Makefile.",
-			},
-			Confidence:          1.0,
+			Result:              "Tests skipped: no test command available",
+			Data:                data,
+			Confidence:          0.8,
 			RequiresHumanReview: false,
 			TestResults: &TestResults{
-				Passed: 1,
-				Total:  1,
+				Failed:     0,
+				Total:      0,
+				LintPassed: lintPassed,
+				LintOutput: TruncateString(lintOutput, 2000),
 			},
 		}, nil
 	}
 
-	// Run tests with timeout
-	log.Printf("[Test] ====== 开始运行测试 ======")
+	// Run tests with timeout.
+	log.Printf("[Test] ====== running tests ======")
 	testOutput, testErr := s.runTests(ctx, workingDir, testCmd)
-	log.Printf("[Test] 测试运行完成: output_len=%d, err=%v", len(testOutput), testErr)
+	log.Printf("[Test] test run complete: output_len=%d, err=%v", len(testOutput), testErr)
 
-	// Parse results
+	// Parse results.
 	results := s.parseTestOutput(testOutput, testErr)
-	log.Printf("[Test] 测试结果: total=%d, passed=%d, failed=%d, coverage=%.1f%%",
+	log.Printf("[Test] test results: total=%d, passed=%d, failed=%d, coverage=%.1f%%",
 		results.Total, results.Passed, results.Failed, results.Coverage)
 
-	// Build stage data
+	// Build stage data.
 	data := map[string]interface{}{
 		"test_command": testCmd,
 		"test_output":  TruncateString(testOutput, s.cfg.Context.TestOutputMax),
+		"lint_command": lintCmd,
+		"lint_output":  TruncateString(lintOutput, 2000),
+		"lint_passed":  lintPassed,
+		"lint_blocked": lintBlocked,
+		"lint_status":  lintStatus,
 	}
 
-	// If tests failed, get LLM fix suggestions
+	// If tests failed, get LLM fix suggestions.
 	if results.Failed > 0 && s.llm != nil {
-		log.Printf("[Test] 测试失败，请求 LLM 生成修复建议")
+		log.Printf("[Test] tests failed, requesting LLM fix suggestions")
 		suggestions := s.generateFixSuggestions(ctx, testOutput, input)
 		data["fix_suggestions"] = suggestions
 		data["fix_loop_state"] = map[string]interface{}{
@@ -127,17 +163,36 @@ func (s *TestStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 	}
 
 	confidence := float32(1.0)
-	if results.Failed > 0 {
-		confidence = float32(results.Passed) / float32(results.Total)
+	if results.Failed > 0 || !lintPassed {
+		if results.Total > 0 {
+			confidence = float32(results.Passed) / float32(results.Total)
+		} else {
+			confidence = 0.5
+		}
+		if !lintPassed {
+			confidence *= 0.8
+		}
 	}
 
-	log.Printf("[Test] ====== 测试阶段完成: %d passed, %d failed ======", results.Passed, results.Failed)
+	results.LintPassed = lintPassed
+	results.LintOutput = TruncateString(lintOutput, 2000)
+	testPassed := results.Failed == 0 && results.Total > 0
 
+	log.Printf("[Test] ====== test stage complete: %d passed, %d failed, lint=%s ======", results.Passed, results.Failed, lintStatus)
+
+	data = AttachModelMetrics(data, s.einoModel)
+	data["test_passed"] = testPassed
+	data["test_blocked"] = false
+	if results.Failed > 0 {
+		data["test_status"] = "failed"
+	} else {
+		data["test_status"] = "passed"
+	}
 	return &StageOutput{
-		Result:              fmt.Sprintf("Tests: %d passed, %d failed, %.1f%% coverage", results.Passed, results.Failed, results.Coverage),
+		Result:              fmt.Sprintf("Lint: %s | Tests: %d passed, %d failed, %.1f%% coverage", lintStatus, results.Passed, results.Failed, results.Coverage),
 		Data:                data,
 		Confidence:          confidence,
-		RequiresHumanReview: results.Failed > 0,
+		RequiresHumanReview: results.Failed > 0 || lintStatus == "failed",
 		TestResults:         results,
 	}, nil
 }
@@ -146,6 +201,49 @@ func (s *TestStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 // workingDir is already resolved to the sandbox path by the caller.
 // If package.json exists but has no "test" script, or if no recognizable project is found,
 // it returns "" to indicate no test command is available.
+// detectLintCommand checks what lint tool is available for this project.
+func (s *TestStage) detectLintCommand(workingDir string) string {
+	exists := func(name string) bool {
+		_, err := os.Stat(filepath.Join(workingDir, name))
+		return err == nil
+	}
+
+	// Node.js projects
+	if exists("package.json") {
+		if s.hasNPMScript(workingDir, "lint") {
+			return "npm run lint"
+		}
+		// Check for eslint in devDependencies
+		if s.hasNPMDevDep(workingDir, "eslint") {
+			return "npx eslint ."
+		}
+	}
+
+	// Go projects
+	if exists("go.mod") {
+		return "go vet ./..."
+	}
+
+	return ""
+}
+
+// hasNPMDevDep reads package.json and checks whether a dependency exists in devDependencies.
+func (s *TestStage) hasNPMDevDep(workingDir, depName string) bool {
+	pkgPath := filepath.Join(workingDir, "package.json")
+	data, err := os.ReadFile(pkgPath)
+	if err != nil {
+		return false
+	}
+	var pkg struct {
+		DevDependencies map[string]interface{}
+	}
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		return false
+	}
+	_, ok := pkg.DevDependencies[depName]
+	return ok
+}
+
 func (s *TestStage) detectTestCommand(workingDir string) string {
 	exists := func(name string) bool {
 		_, err := os.Stat(filepath.Join(workingDir, name))
@@ -155,7 +253,7 @@ func (s *TestStage) detectTestCommand(workingDir string) string {
 		if s.hasNPMScript(workingDir, "test") {
 			return "npm test"
 		}
-		log.Printf("[Test] package.json 中没有 test 脚本，跳过 npm test")
+		log.Printf("[Test] package.json has no test script, skipping npm test")
 		return ""
 	}
 	if exists("go.mod") {

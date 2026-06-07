@@ -44,7 +44,8 @@ func (s *ReviewStage) HumanIntervention() *InterventionPoint {
 
 // Process executes the code review stage.
 func (s *ReviewStage) Process(ctx context.Context, input *StageInput) (*StageOutput, error) {
-	log.Printf("[Review] ====== 代码审查阶段开始 ======")
+	log.Printf("[Review] ====== review stage start ======")
+	BeginModelMetrics(s.einoModel)
 
 	select {
 	case <-ctx.Done():
@@ -74,10 +75,10 @@ func (s *ReviewStage) Process(ctx context.Context, input *StageInput) (*StageOut
 		}
 	}
 
-	log.Printf("[Review] 待审查文件: %d, 测试结果: %s", len(generatedFiles), TruncateString(testResults, s.cfg.Context.LogPreviewMax))
+	log.Printf("[Review] files=%d, test_results=%s", len(generatedFiles), TruncateString(testResults, s.cfg.Context.LogPreviewMax))
 
 	if len(generatedFiles) == 0 {
-		log.Printf("[Review] 没有文件需要审查，跳过")
+		log.Printf("[Review] no files to review, skipping")
 		return &StageOutput{
 			Result:     "No files to review",
 			Data:       make(map[string]interface{}),
@@ -87,24 +88,25 @@ func (s *ReviewStage) Process(ctx context.Context, input *StageInput) (*StageOut
 
 	systemPrompt, prompt, err := s.renderPrompts(generatedFiles, testResults, input)
 	if err != nil {
-		log.Printf("[Review] 渲染提示词失败: %v", err)
+		log.Printf("[Review] prompt render failed: %v", err)
 		return nil, fmt.Errorf("review: render prompts: %w", err)
 	}
 
 	systemPrompt = InjectCompactionContext(systemPrompt, input.StageData)
 
-	log.Printf("[Review] 提示词准备完成: system_len=%d, user_len=%d", len(systemPrompt), len(prompt))
-	log.Printf("[Review] ====== 开始调用 LLM ======")
+	log.Printf("[Review] prompts ready: system_len=%d, user_len=%d", len(systemPrompt), len(prompt))
+	log.Printf("[Review] ====== calling LLM ======")
 
 	resp, err := s.einoModel.Chat(ctx, systemPrompt, prompt)
 	if err != nil {
-		log.Printf("[Review] LLM 调用失败: %v", err)
+		log.Printf("[Review] LLM call failed: %v", err)
 		return nil, fmt.Errorf("review: LLM call failed: %w", err)
 	}
 
-	log.Printf("[Review] LLM 响应收到: len=%d", len(resp))
+	log.Printf("[Review] LLM response received: len=%d", len(resp))
 
 	data := s.parseReviewOutput(resp)
+	data = AttachModelMetrics(data, s.einoModel)
 
 	// Calculate confidence based on review results
 	issues, _ := data["issues"].([]interface{})
@@ -116,7 +118,7 @@ func (s *ReviewStage) Process(ctx context.Context, input *StageInput) (*StageOut
 		}
 	}
 
-	log.Printf("[Review] ====== 代码审查阶段完成: %d 个问题, 置信度=%.2f ======", len(issues), confidence)
+	log.Printf("[Review] ====== review stage complete: issues=%d, confidence=%.2f ======", len(issues), confidence)
 
 	return &StageOutput{
 		Result:              fmt.Sprintf("Code review completed: %d issues found", len(issues)),
@@ -157,10 +159,10 @@ func (s *ReviewStage) buildSystemPrompt() string {
 	sb.WriteString("5. **Correctness**: Does the code correctly implement the required functionality?\n\n")
 	sb.WriteString("## Output Format\n")
 	sb.WriteString("Return a JSON object inside ```json``` with:\n")
-	sb.WriteString("- summary: string — overall assessment (2-3 sentences)\n")
-	sb.WriteString("- score: number — quality score from 0.0 to 1.0\n")
+	sb.WriteString("- summary: string - overall assessment (2-3 sentences)\n")
+	sb.WriteString("- score: number - quality score from 0.0 to 1.0\n")
 	sb.WriteString("- issues: array of objects with {severity: \"critical\"|\"warning\"|\"info\", file, line, description, suggestion}\n")
-	sb.WriteString("- approved: boolean — whether the code passes review\n")
+	sb.WriteString("- approved: boolean - whether the code passes review\n")
 	return sb.String()
 }
 
@@ -186,14 +188,14 @@ func (s *ReviewStage) parseReviewOutput(raw string) map[string]interface{} {
 	jsonStr := ExtractJSON(raw)
 
 	var parsed struct {
-		Summary  string `json:"summary"`
-		Score    float32 `json:"score"`
-		Issues   []struct {
-			Severity   string `json:"severity"`
-			File       string `json:"file"`
-			Line       int    `json:"line"`
+		Summary string  `json:"summary"`
+		Score   float32 `json:"score"`
+		Issues  []struct {
+			Severity    string `json:"severity"`
+			File        string `json:"file"`
+			Line        int    `json:"line"`
 			Description string `json:"description"`
-			Suggestion string `json:"suggestion"`
+			Suggestion  string `json:"suggestion"`
 		} `json:"issues"`
 		Approved bool `json:"approved"`
 	}
@@ -210,11 +212,11 @@ func (s *ReviewStage) parseReviewOutput(raw string) map[string]interface{} {
 	issues := make([]interface{}, 0, len(parsed.Issues))
 	for _, iss := range parsed.Issues {
 		issues = append(issues, map[string]interface{}{
-			"severity":   iss.Severity,
-			"file":       iss.File,
-			"line":       iss.Line,
+			"severity":    iss.Severity,
+			"file":        iss.File,
+			"line":        iss.Line,
 			"description": iss.Description,
-			"suggestion": iss.Suggestion,
+			"suggestion":  iss.Suggestion,
 		})
 	}
 

@@ -50,12 +50,12 @@ var defaultStageMetas = []StageMeta{
 
 // StageInput is the input passed to a stage's Process method.
 type StageInput struct {
-	UserInput         string                 `json:"user_input"`
-	StageData         map[string]interface{} `json:"stage_data"`
-	WorkingDir        string                 `json:"working_dir"`
-	HumanInputs       map[string]string      `json:"human_inputs"`
-	Workspace         *workspace.Workspace   `json:"-"`
-	WorkspaceContext  string                 `json:"workspace_context"`
+	UserInput        string                 `json:"user_input"`
+	StageData        map[string]interface{} `json:"stage_data"`
+	WorkingDir       string                 `json:"working_dir"`
+	HumanInputs      map[string]string      `json:"human_inputs"`
+	Workspace        *workspace.Workspace   `json:"-"`
+	WorkspaceContext string                 `json:"workspace_context"`
 
 	// StreamCallback, if non-nil, is called by streaming-capable stages to emit
 	// incremental text output. The orchestrator wires this to the event bus.
@@ -78,21 +78,23 @@ type StageInput struct {
 
 // TestResults holds the outcome of running tests.
 type TestResults struct {
-	Total    int     `json:"total"`
-	Passed   int     `json:"passed"`
-	Failed   int     `json:"failed"`
-	Output   string  `json:"output"`
-	Coverage float32 `json:"coverage"`
+	Total      int     `json:"total"`
+	Passed     int     `json:"passed"`
+	Failed     int     `json:"failed"`
+	Output     string  `json:"output"`
+	Coverage   float32 `json:"coverage"`
+	LintPassed bool    `json:"lint_passed"`
+	LintOutput string  `json:"lint_output"`
 }
 
 // StageOutput is the result produced by a stage's Process method.
 type StageOutput struct {
-	Result             string                 `json:"result"`
-	Data               map[string]interface{} `json:"data,omitempty"`
-	Confidence         float32                `json:"confidence"`
-	RequiresHumanReview bool                  `json:"requires_human_review"`
-	FilesModified      []string               `json:"files_modified,omitempty"`
-	TestResults        *TestResults           `json:"test_results,omitempty"`
+	Result              string                 `json:"result"`
+	Data                map[string]interface{} `json:"data,omitempty"`
+	Confidence          float32                `json:"confidence"`
+	RequiresHumanReview bool                   `json:"requires_human_review"`
+	FilesModified       []string               `json:"files_modified,omitempty"`
+	TestResults         *TestResults           `json:"test_results,omitempty"`
 }
 
 // InterventionType indicates what kind of human action is needed.
@@ -142,18 +144,27 @@ const (
 
 // PipelineState holds the full state of a pipeline execution.
 type PipelineState struct {
-	ID           string                    `json:"id"`
-	Status       PipelineStatus            `json:"status"`
-	CurrentStage string                    `json:"current_stage"`
-	Input        string                    `json:"input"`
-	StageOutputs map[string]*StageOutput   `json:"stage_outputs"`
-	HumanInputs  map[string]string         `json:"human_inputs"`
-	ActiveStages []string                  `json:"active_stages"`
-	FixLoopCount int                       `json:"fix_loop_count"`
-	CreatedAt    time.Time                 `json:"created_at"`
-	UpdatedAt    time.Time                 `json:"updated_at"`
-	Error        string                    `json:"error,omitempty"`
-	WorkspaceID  string                    `json:"workspace_id,omitempty"`
+	ID           string                  `json:"id"`
+	Status       PipelineStatus          `json:"status"`
+	CurrentStage string                  `json:"current_stage"`
+	Input        string                  `json:"input"`
+	StageOutputs map[string]*StageOutput `json:"stage_outputs"`
+	HumanInputs  map[string]string       `json:"human_inputs"`
+	ActiveStages []string                `json:"active_stages"`
+	ReplayEvents []ReplayEvent           `json:"replay_events,omitempty"`
+	FixLoopCount int                     `json:"fix_loop_count"`
+	CreatedAt    time.Time               `json:"created_at"`
+	UpdatedAt    time.Time               `json:"updated_at"`
+	Error        string                  `json:"error,omitempty"`
+	WorkspaceID  string                  `json:"workspace_id,omitempty"`
+}
+
+// ReplayEvent records a human-triggered downstream replay.
+type ReplayEvent struct {
+	Stage         string    `json:"stage"`
+	Input         string    `json:"input,omitempty"`
+	ClearedStages []string  `json:"cleared_stages"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 // NewPipelineState creates a new PipelineState with sensible defaults.
@@ -197,4 +208,30 @@ func StageLabel(name string) string {
 		}
 	}
 	return name
+}
+
+// ClearOutputsFromStage removes outputs for stage and every downstream stage.
+func ClearOutputsFromStage(outputs map[string]*StageOutput, activeStages []string, stage string) []string {
+	if outputs == nil {
+		return nil
+	}
+	stageIdx := -1
+	for i, name := range activeStages {
+		if name == stage {
+			stageIdx = i
+			break
+		}
+	}
+	if stageIdx < 0 {
+		return nil
+	}
+	var cleared []string
+	for i := stageIdx; i < len(activeStages); i++ {
+		name := activeStages[i]
+		if _, ok := outputs[name]; ok {
+			cleared = append(cleared, name)
+			delete(outputs, name)
+		}
+	}
+	return cleared
 }

@@ -1,0 +1,24 @@
+name: add_filter
+label: 新增筛选
+description: 新增列表筛选、排序或查询条件，并保持前端状态、请求参数和后端查询语义一致。
+keywords:
+  - filter
+  - sort
+  - query
+  - 筛选
+  - 过滤
+  - 排序
+  - 查询
+affected_stages:
+  - plan
+  - locate
+  - generate
+  - test
+context_strategy: 优先扫描列表页、API 参数构造、后端 route/controller 查询参数和现有筛选状态。
+generation_policy: 不引入未定义的排序/过滤语义；参数名和默认值应匹配后端真实实现。
+testing_policy: 需要覆盖默认状态和筛选状态；缺少测试脚本时阻塞。
+required_artifacts:
+  - API query param
+  - frontend state
+  - list rendering
+  - tests/fixtures

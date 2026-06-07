@@ -14,7 +14,6 @@ import (
 // skipDirs are directories that should not be copied into sandboxes.
 var skipDirs = map[string]bool{
 	"node_modules": true,
-	".git":         true,
 	"dist":         true,
 	"build":        true,
 	".cache":       true,
@@ -62,8 +61,8 @@ func (m *Manager) Create(pipelineID string) (*workspace.Workspace, error) {
 		return nil, fmt.Errorf("sandbox: copy template: %w", err)
 	}
 
-	if err := gitInit(target); err != nil {
-		return nil, fmt.Errorf("sandbox: git init: %w", err)
+	if err := ensureGitRepo(target); err != nil {
+		return nil, fmt.Errorf("sandbox: prepare git repo: %w", err)
 	}
 
 	return workspace.New(target)
@@ -85,8 +84,8 @@ func (m *Manager) CreateFrom(pipelineID string, templatePath string) (*workspace
 		return nil, fmt.Errorf("sandbox: copy template: %w", err)
 	}
 
-	if err := gitInit(target); err != nil {
-		return nil, fmt.Errorf("sandbox: git init: %w", err)
+	if err := ensureGitRepo(target); err != nil {
+		return nil, fmt.Errorf("sandbox: prepare git repo: %w", err)
 	}
 
 	return workspace.New(target)
@@ -194,6 +193,25 @@ func copyFile(src, dst string) error {
 	return dstFile.Chmod(info.Mode())
 }
 
+// ensureGitRepo preserves copied git metadata when the source was a real repo,
+// otherwise initializes a local repo so the deploy stage can still stage/commit.
+func ensureGitRepo(dir string) error {
+	if info, err := os.Stat(filepath.Join(dir, ".git")); err == nil && info.IsDir() {
+		return gitConfigureIdentity(dir)
+	}
+	return gitInit(dir)
+}
+
+func gitConfigureIdentity(dir string) error {
+	cmd := exec.Command("git", "config", "user.email", "sandbox@super-individual.local")
+	cmd.Dir = dir
+	_ = cmd.Run()
+	cmd = exec.Command("git", "config", "user.name", "Sandbox")
+	cmd.Dir = dir
+	_ = cmd.Run()
+	return nil
+}
+
 // gitInit initializes a git repo and makes an initial commit so deploy can use git commands.
 // Uses --allow-empty so it succeeds even when the sandbox directory has no files yet.
 func gitInit(dir string) error {
@@ -204,12 +222,7 @@ func gitInit(dir string) error {
 	}
 
 	// Set local user identity so commit succeeds even without global git config.
-	cmd = exec.Command("git", "config", "user.email", "sandbox@super-individual.local")
-	cmd.Dir = dir
-	_ = cmd.Run()
-	cmd = exec.Command("git", "config", "user.name", "Sandbox")
-	cmd.Dir = dir
-	_ = cmd.Run()
+	_ = gitConfigureIdentity(dir)
 
 	cmd = exec.Command("git", "add", "-A")
 	cmd.Dir = dir

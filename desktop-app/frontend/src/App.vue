@@ -8,6 +8,11 @@
         </button>
       </div>
       <div class="sidebar-content">
+        <div class="global-nav">
+          <div class="new-conv-btn" @click="openMonitor">
+            <span>◇</span> 监控面板
+          </div>
+        </div>
         <div
           v-for="ws in wsStore.workspaces"
           :key="ws.id"
@@ -115,6 +120,11 @@ function newPipelineIn(wsId: string) {
   router.push({ name: 'home' })
 }
 
+function openMonitor() {
+  store.setCurrentPipeline(null)
+  router.push({ name: 'monitor' })
+}
+
 function truncate(s: string, n: number): string {
   if (!s) return '未命名'
   return s.length > n ? s.slice(0, n) + '...' : s
@@ -203,6 +213,12 @@ onUnmounted(() => {
 <style scoped>
 .ws-group {
   margin-bottom: 2px;
+}
+
+.global-nav {
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #ececec;
 }
 
 .ws-item {

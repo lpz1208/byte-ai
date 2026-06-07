@@ -52,7 +52,8 @@ func (s *GenerateStage) HumanIntervention() *InterventionPoint {
 
 // Process executes the code generation stage.
 func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageOutput, error) {
-	log.Printf("[Generate] ====== 代码生成阶段开始 ======")
+	log.Printf("[Generate] ====== generate stage start ======")
+	BeginModelMetrics(s.einoModel)
 
 	select {
 	case <-ctx.Done():
@@ -70,18 +71,13 @@ func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageO
 	}
 	locations := extractLocationsForGenerate(input.StageData)
 
-	log.Printf("[Generate] 需求: %s", TruncateString(requirement, s.cfg.Context.LogPreviewMax))
-	log.Printf("[Generate] 子任务: %d, 定位: %d", len(subTasks), len(locations))
+	log.Printf("[Generate] requirement: %s", TruncateString(requirement, s.cfg.Context.LogPreviewMax))
+	log.Printf("[Generate] subtasks=%d, locations=%d", len(subTasks), len(locations))
 
 	// Read original files that will be modified
 	filePaths := ExtractStringSlice(input.StageData, "file_paths")
 	if len(filePaths) == 0 {
-		// For trivial/simple tasks that skip the locate stage, fall back to
-		// affected_areas from the clarify stage.
-		filePaths = ExtractStringSlice(input.StageData, "affected_areas")
-		if len(filePaths) > 0 {
-			log.Printf("[Generate] 使用 affected_areas 作为文件路径（无 locate 阶段）: %v", filePaths)
-		}
+		return nil, fmt.Errorf("generate: no located file paths; run locate before generating code")
 	}
 	originalFiles := make(map[string]string)
 	readWS := input.Workspace
@@ -90,7 +86,7 @@ func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageO
 	}
 	if readWS != nil && len(filePaths) > 0 {
 		originalFiles = ReadOriginalFiles(readWS, filePaths, 20480) // 20KB max
-		log.Printf("[Generate] 读取了 %d 个原始文件", len(originalFiles))
+		log.Printf("[Generate] loaded %d original files", len(originalFiles))
 	}
 
 	if generatedFiles, replacements := s.tryExactReplacement(input.UserInput, requirement, filePaths, originalFiles); len(generatedFiles) > 0 {
@@ -98,14 +94,15 @@ func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageO
 		for path := range generatedFiles {
 			modifiedPaths = append(modifiedPaths, path)
 		}
-		log.Printf("[Generate] 检测到精确文本替换任务，跳过 LLM: files=%d, replacements=%d", len(generatedFiles), replacements)
+		log.Printf("[Generate] exact replacement succeeded without LLM: files=%d, replacements=%d", len(generatedFiles), replacements)
+		data := AttachModelMetrics(map[string]interface{}{
+			"generated_files":   generatedFiles,
+			"edit_type":         "exact_replacement",
+			"replacement_count": replacements,
+		}, s.einoModel)
 		return &StageOutput{
-			Result: fmt.Sprintf("Applied exact replacement in %d files", len(generatedFiles)),
-			Data: map[string]interface{}{
-				"generated_files":    generatedFiles,
-				"edit_type":          "exact_replacement",
-				"replacement_count":  replacements,
-			},
+			Result:              fmt.Sprintf("Applied exact replacement in %d files", len(generatedFiles)),
+			Data:                data,
 			Confidence:          1.0,
 			RequiresHumanReview: false,
 			FilesModified:       modifiedPaths,
@@ -119,36 +116,43 @@ func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageO
 	}
 	if shouldUseFocusedContext(input.StageData, subTasks, locations, originalFiles) {
 		projectContext = ""
-		log.Printf("[Generate] 使用聚焦上下文：仅发送目标文件内容，跳过全量项目上下文")
+		log.Printf("[Generate] using focused context from located files; project context omitted")
 	}
-	log.Printf("[Generate] 项目上下文: %d 字符", len(projectContext))
+	log.Printf("[Generate] project context length=%d chars", len(projectContext))
 
 	// Build system prompt with style DNA, preferences, and fix loop context
 	systemPrompt, prompt, err := s.renderPrompts(requirement, design, subTasks, locations, originalFiles, projectContext, input)
 	if err != nil {
-		log.Printf("[Generate] 渲染提示词失败: %v", err)
+		log.Printf("[Generate] prompt render failed: %v", err)
 		return nil, fmt.Errorf("generate: render prompts: %w", err)
 	}
 
 	systemPrompt = InjectCompactionContext(systemPrompt, input.StageData)
 
-	log.Printf("[Generate] 提示词准备完成: system_len=%d, user_len=%d", len(systemPrompt), len(prompt))
+	log.Printf("[Generate] prompts ready: system_len=%d, user_len=%d", len(systemPrompt), len(prompt))
 
-	// If agent mode is enabled and workspace is available, use ReAct Agent with tools.
+	// If agent mode is enabled and workspace is available, try ReAct Agent first.
+	// On failure (e.g. exceeds max steps), fall back to standard single-shot mode.
 	if s.cfg.Pipeline.UseAgent && readWS != nil {
-		log.Printf("[Generate] ====== Agent 模式已启用，使用 ReAct Agent ======")
-		return s.processWithAgent(ctx, input, systemPrompt, prompt)
+		log.Printf("[Generate] ====== attempting ReAct Agent generation ======")
+		output, agentErr := s.processWithAgent(ctx, input, systemPrompt, prompt)
+		if agentErr == nil {
+			return output, nil
+		}
+		log.Printf("[Generate] Agent generation failed: %v", agentErr)
+		log.Printf("[Generate] ====== falling back to standard generation ======")
+		// Fall through to standard mode below
 	}
 
-	log.Printf("[Generate] ====== 开始调用 LLM (标准模式) ======")
+	log.Printf("[Generate] ====== calling LLM in standard mode ======")
 
 	resp, err := s.einoModel.Chat(ctx, systemPrompt, prompt)
 	if err != nil {
-		log.Printf("[Generate] LLM 调用失败: %v", err)
+		log.Printf("[Generate] LLM call failed: %v", err)
 		return nil, fmt.Errorf("generate: LLM call failed: %w", err)
 	}
 
-	log.Printf("[Generate] LLM 响应收到: len=%d", len(resp))
+	log.Printf("[Generate] LLM response received: len=%d", len(resp))
 
 	// Parse generated files from the response
 	generatedFiles := s.extractGeneratedFiles(resp)
@@ -156,20 +160,24 @@ func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageO
 		// Try alternate format: fenced code blocks with file paths
 		generatedFiles = s.extractFencedFiles(resp)
 	}
+	if len(generatedFiles) == 0 {
+		return nil, fmt.Errorf("generate: model response did not contain any generated files")
+	}
 
 	var modifiedPaths []string
 	for path := range generatedFiles {
 		modifiedPaths = append(modifiedPaths, path)
 	}
 
-	log.Printf("[Generate] ====== 代码生成阶段完成: %d 个文件 ======", len(generatedFiles))
+	log.Printf("[Generate] ====== generate stage complete: files=%d ======", len(generatedFiles))
 
+	data := AttachModelMetrics(map[string]interface{}{
+		"generated_files": generatedFiles,
+		"raw_output":      TruncateString(resp, s.cfg.Context.LLMResponseMax),
+	}, s.einoModel)
 	return &StageOutput{
-		Result: fmt.Sprintf("Generated %d files", len(generatedFiles)),
-		Data: map[string]interface{}{
-			"generated_files": generatedFiles,
-			"raw_output":      TruncateString(resp, s.cfg.Context.LLMResponseMax),
-		},
+		Result:              fmt.Sprintf("Generated %d files", len(generatedFiles)),
+		Data:                data,
 		Confidence:          0.75,
 		RequiresHumanReview: true,
 		FilesModified:       modifiedPaths,
@@ -206,6 +214,11 @@ func (s *GenerateStage) processWithAgent(ctx context.Context, input *StageInput,
 	// Build an enhanced system prompt specifically for Agent mode
 	agentSystemPrompt := s.buildAgentSystemPrompt(systemPrompt, input)
 
+	maxSteps := s.cfg.Pipeline.AgentMaxSteps
+	if maxSteps <= 0 {
+		maxSteps = 30
+	}
+
 	// Create ReAct agent with tool-calling chat model
 	agent, err := react.NewAgent(ctx, &react.AgentConfig{
 		ToolCallingModel: s.einoModel,
@@ -217,28 +230,28 @@ func (s *GenerateStage) processWithAgent(ctx context.Context, input *StageInput,
 				schema.SystemMessage(agentSystemPrompt),
 			}, msgs...)
 		},
-		MaxStep: 30,
+		MaxStep: maxSteps,
 	})
 	if err != nil {
-		log.Printf("[Generate] 创建 ReAct Agent 失败: %v", err)
+		log.Printf("[Generate] failed to create ReAct Agent: %v", err)
 		return nil, fmt.Errorf("generate: create agent: %w", err)
 	}
 
-	log.Printf("[Generate] ReAct Agent 创建成功，工具数=%d，最大步骤数=30", len(tools))
+	log.Printf("[Generate] ReAct Agent created: tools=%d, max_steps=%d", len(tools), maxSteps)
 
 	// Prepare the initial message
 	messages := []*schema.Message{
 		schema.UserMessage(prompt),
 	}
 
-	log.Printf("[Generate] ====== 开始 ReAct Agent 循环 ======")
+	log.Printf("[Generate] ====== starting ReAct Agent loop ======")
 	result, err := agent.Generate(ctx, messages)
 	if err != nil {
-		log.Printf("[Generate] ReAct Agent 执行失败: %v", err)
+		log.Printf("[Generate] ReAct Agent execution failed: %v", err)
 		return nil, fmt.Errorf("generate: agent execution failed: %w", err)
 	}
 
-	log.Printf("[Generate] ReAct Agent 完成: content_len=%d", len(result.Content))
+	log.Printf("[Generate] ReAct Agent completed: content_len=%d", len(result.Content))
 
 	// Parse generated files from the agent's final response
 	generatedFiles := s.extractGeneratedFiles(result.Content)
@@ -253,7 +266,7 @@ func (s *GenerateStage) processWithAgent(ctx context.Context, input *StageInput,
 
 	// Collect files actually written by the Agent's tools
 	agentWrittenFiles := tracker.Files()
-	log.Printf("[Generate] ====== Agent 代码生成阶段完成: %d text files, %d tool-written files ======", len(generatedFiles), len(agentWrittenFiles))
+	log.Printf("[Generate] ====== Agent generation complete: %d text files, %d tool-written files ======", len(generatedFiles), len(agentWrittenFiles))
 
 	// Merge: tool-written files are the source of truth for FilesModified.
 	// generated_files from text parsing are kept as fallback context.
@@ -263,13 +276,14 @@ func (s *GenerateStage) processWithAgent(ctx context.Context, input *StageInput,
 		allModified = modifiedPaths
 	}
 
+	data := AttachModelMetrics(map[string]interface{}{
+		"generated_files":     generatedFiles,
+		"agent_written_files": agentWrittenFiles,
+		"raw_output":          TruncateString(result.Content, s.cfg.Context.LLMResponseMax),
+	}, s.einoModel)
 	return &StageOutput{
-		Result: fmt.Sprintf("Agent generated %d files (%d via tools)", len(generatedFiles), len(agentWrittenFiles)),
-		Data: map[string]interface{}{
-			"generated_files":     generatedFiles,
-			"agent_written_files": agentWrittenFiles,
-			"raw_output":          TruncateString(result.Content, s.cfg.Context.LLMResponseMax),
-		},
+		Result:              fmt.Sprintf("Agent generated %d files (%d via tools)", len(generatedFiles), len(agentWrittenFiles)),
+		Data:                data,
 		Confidence:          0.80,
 		RequiresHumanReview: true,
 		FilesModified:       allModified,
@@ -317,34 +331,40 @@ func (s *GenerateStage) buildAgentSystemPrompt(basePrompt string, input *StageIn
 	sb.WriteString("## Available Tools\n\n")
 	sb.WriteString("You have access to the following tools. Use them to read existing code, understand the project, and write your changes:\n\n")
 
-	sb.WriteString("1. **file_read** — Read any file in the project. Pass a relative path (e.g. \"src/App.vue\").\n")
+	sb.WriteString("1. **file_read** 闂?Read any file in the project. Pass a relative path (e.g. \"src/App.vue\").\n")
 	sb.WriteString("   - Use `offset` and `limit` parameters for large files.\n")
 	sb.WriteString("   - You can also read directories to see their contents.\n")
 	sb.WriteString("   - IMPORTANT: Always read a file before editing it.\n\n")
 
-	sb.WriteString("2. **file_write** — Write a complete file (creates or overwrites). Pass relative path and full content.\n")
+	sb.WriteString("2. **file_write** 闂?Write a complete file (creates or overwrites). Pass relative path and full content.\n")
 	sb.WriteString("   - Creates parent directories automatically.\n")
 	sb.WriteString("   - Use this for creating new files.\n\n")
 
-	sb.WriteString("3. **file_edit** — Edit an existing file by replacing exact text. Pass filePath, old_string, new_string.\n")
+	sb.WriteString("3. **file_edit** 闂?Edit an existing file by replacing exact text. Pass filePath, old_string, new_string.\n")
 	sb.WriteString("   - The old_string must match EXACTLY (including whitespace and indentation).\n")
 	sb.WriteString("   - Prefer this over file_write for small changes to existing files.\n\n")
 
-	sb.WriteString("4. **shell** — Execute a shell command (e.g. npm install, npm test, go build).\n")
+	sb.WriteString("4. **shell** 闂?Execute a shell command (e.g. npm install, npm test, go build).\n")
 	sb.WriteString("   - Commands run in the project workspace directory.\n\n")
 
-	sb.WriteString("5. **grep** — Search for a regex pattern across files. Useful for finding usages.\n\n")
+	sb.WriteString("5. **grep** 闂?Search for a regex pattern across files. Useful for finding usages.\n\n")
 
-	sb.WriteString("6. **glob** — List files matching a pattern (e.g. \"**/*.vue\", \"src/**/*.ts\").\n\n")
+	sb.WriteString("6. **glob** 闂?List files matching a pattern (e.g. \"**/*.vue\", \"src/**/*.ts\").\n\n")
 
 	// Workflow guidance
 	sb.WriteString("## Workflow\n\n")
 	sb.WriteString("Follow this workflow for every task:\n\n")
-	sb.WriteString("1. **Understand the project** — Use `file_read` to read key files (README.md, package.json, main entry points).\n")
-	sb.WriteString("2. **Locate relevant code** — Use `grep` and `glob` to find files related to the task.\n")
-	sb.WriteString("3. **Read before writing** — Always `file_read` a file before editing it.\n")
-	sb.WriteString("4. **Write code** — Use `file_write` for new files, `file_edit` for changes to existing files.\n")
-	sb.WriteString("5. **Verify** — Use `shell` to run tests or build commands if applicable.\n\n")
+	sb.WriteString("1. **Understand the project** 闂?Use `file_read` to read key files (README.md, package.json, main entry points).\n")
+	sb.WriteString("2. **Locate relevant code** 闂?Use `grep` and `glob` to find files related to the task.\n")
+	sb.WriteString("3. **Read before writing** 闂?Always `file_read` a file before editing it.\n")
+	sb.WriteString("4. **Write code** 闂?Use `file_write` for new files, `file_edit` for changes to existing files.\n")
+	sb.WriteString("5. **Verify** 闂?Use `shell` to run tests or build commands if applicable.\n\n")
+	// CRITICAL: force the agent to produce a final text response
+	sb.WriteString("## CRITICAL: Finishing the Task\n\n")
+	sb.WriteString("After you have written all files, you MUST produce a final text response (NOT a tool call).\n")
+	sb.WriteString("Your final response should summarize what you did and list the files created/modified.\n")
+	sb.WriteString("If you only return tool calls and never produce a text response, the system will time out.\n")
+	sb.WriteString("Do NOT keep calling tools indefinitely. Write the files, then STOP and give a summary.\n\n")
 
 	// Project file tree
 	ws := input.Workspace
@@ -369,7 +389,7 @@ func (s *GenerateStage) buildSystemPrompt(originalFiles map[string]string, input
 
 	sb.WriteString("You are an expert software developer. Your job is to produce the exact file contents needed to fulfill the requirement.\n\n")
 	sb.WriteString("CRITICAL RULES:\n")
-	sb.WriteString("1. Modify existing files directly — output the MODIFIED file contents, NOT helper scripts or automation tools.\n")
+	sb.WriteString("1. Modify existing files directly 闂?output the MODIFIED file contents, NOT helper scripts or automation tools.\n")
 	sb.WriteString("2. Only create new files when adding genuinely new features or modules.\n")
 	sb.WriteString("3. Always use real file paths from the project structure.\n")
 	sb.WriteString("4. Write COMPLETE file contents, not partial snippets.\n\n")
@@ -515,8 +535,8 @@ func (s *GenerateStage) tryExactReplacement(userInput, requirement string, fileP
 
 func parseExactReplacement(text string) (target, oldText, newText string) {
 	patterns := []*regexp.Regexp{
-		regexp.MustCompile(`(?s)(?:将|把)\s*([^\s，,]+)\s*(?:中|里|里面)(?:的)?\s*['"“”‘’]?([^'"“”‘’\s，,]+)['"“”‘’]?\s*(?:改为|修改为|替换为|换成|改成)\s*['"“”‘’]?([^'"“”‘’\s，,]+)['"“”‘’]?`),
-		regexp.MustCompile(`(?s)(?:将|把)\s*['"“”‘’]?([^'"“”‘’\s，,]+)['"“”‘’]?\s*(?:改为|修改为|替换为|换成|改成)\s*['"“”‘’]?([^'"“”‘’\s，,]+)['"“”‘’]?\s*(?:，|,|\s)*(?:文件|位置|路径)?\s*([^\s，,]+)?`),
+		regexp.MustCompile(`(?is)(?:replace|change|update)\s+([^\r\n]+?)\s+(?:with|to)\s+([^\r\n]+?)(?:\s+(?:in|inside)\s+([^\s]+))?(?:[\r\n]|$)`),
+		regexp.MustCompile(`(?is)(?:in|inside)\s+([^\s]+)\s+(?:replace|change|update)\s+([^\r\n]+?)\s+(?:with|to)\s+([^\r\n]+?)(?:[\r\n]|$)`),
 	}
 	if m := patterns[0].FindStringSubmatch(text); len(m) == 4 {
 		return cleanReplacementToken(m[1]), cleanReplacementToken(m[2]), cleanReplacementToken(m[3])
@@ -532,8 +552,8 @@ func parseExactReplacement(text string) (target, oldText, newText string) {
 
 func cleanReplacementToken(s string) string {
 	s = strings.TrimSpace(s)
-	s = strings.Trim(s, `'"“”‘’。.`)
-	return strings.TrimSuffix(s, "，")
+	s = strings.Trim(s, "'\""+"`"+" ,.;:()[]{}<>")
+	return strings.TrimSuffix(s, ".")
 }
 
 func pathMatchesTarget(path, target string) bool {

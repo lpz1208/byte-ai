@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -14,6 +16,14 @@ import (
 	"github.com/super-individual/backend/internal/orchestrator"
 	"github.com/super-individual/backend/internal/server"
 )
+
+func init() {
+	// Fix Windows console garbled text: set code page to UTF-8 (65001).
+	// Go outputs UTF-8, but Windows defaults to GBK (936), causing mojibake.
+	if runtime.GOOS == "windows" {
+		_ = exec.Command("cmd", "/c", "chcp", "65001").Run()
+	}
+}
 
 func main() {
 	cfgPath := "config.yaml"
@@ -90,7 +100,7 @@ func main() {
 		log.Printf("[Main] LLM: WARNING - API Key not set!")
 	}
 
-	orch, _, wsMgr, err := orchestrator.NewOrchestratorFromConfig(cfg)
+	orch, _, wsMgr, metricsStore, err := orchestrator.NewOrchestratorFromConfig(cfg)
 	if err != nil {
 		log.Fatalf("[Main] failed to create orchestrator: %v", err)
 	}
@@ -105,7 +115,7 @@ func main() {
 	go hub.Run()
 	log.Println("[Main] WebSocket hub started")
 
-	router := server.NewRouter(orch, hub, wsMgr)
+	router := server.NewRouter(orch, hub, wsMgr, metricsStore)
 
 	serverErr := make(chan error, 1)
 	go func() {

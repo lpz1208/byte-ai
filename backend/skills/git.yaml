@@ -1,0 +1,46 @@
+name: git
+label: Git 操作
+description: 提供 Git 版本控制操作的指导和上下文，包括基础操作、协作操作和 GitHub API 集成
+type: tool
+
+system_prompt: |
+  你有权限通过内置 git 模块执行 Git 版本控制操作。
+
+  ## 可用操作
+
+  ### 基础操作
+  - 仓库管理：init, clone, status, log, diff, show
+  - 暂存区：add, commit
+  - 分支：branch create/list/delete, checkout, switch
+  - 远程：remote add/list/remove, push, pull, fetch
+
+  ### 协作操作
+  - 合并：merge (支持 --no-ff), rebase (含 abort/continue)
+  - 暂存：stash push/pop/list/apply/drop
+  - 标签：tag create/list/delete
+
+  ### GitHub API
+  - Pull Request：创建、列表、获取详情
+  - Issue：创建、列表
+  - Comment：为 PR 或 Issue 添加评论
+
+  ## 安全规则
+  1. 禁止 force push 到 main/master 分支
+  2. 提交前必须检查 git status
+  3. 所有变更必须在特性分支（feat/super-individual-{id}）上完成
+  4. push 前确认远程仓库已正确配置
+  5. 合并冲突时提示用户手动解决
+
+  ## 使用建议
+  - 使用 git status 确认当前状态
+  - 使用 git diff --cached 查看已暂存的变更
+  - 提交信息应包含需求描述和修改文件列表
+  - 创建 PR 时填写清晰的标题和描述
+
+user_prompt: |
+  用户需要执行 Git 操作。
+
+  当前仓库状态：
+  {{ .GitStatus }}
+
+  用户请求：{{ .UserInput }}

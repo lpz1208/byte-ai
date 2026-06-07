@@ -1,0 +1,23 @@
+name: add_page
+label: 新增页面
+description: 新增页面或 Tab，并接入现有路由、数据请求、组件结构和测试数据。
+keywords:
+  - page
+  - tab
+  - 页面
+  - 新页面
+  - Tab
+  - About
+affected_stages:
+  - plan
+  - locate
+  - generate
+  - test
+context_strategy: 优先扫描前端路由、页面组件、API client、类型定义和现有样式/布局约定。
+generation_policy: 新页面必须使用现有组件和路由风格，避免生成与项目脱节的独立页面。
+testing_policy: 必须通过 lint 和真实单测；缺失脚本时阻塞。
+required_artifacts:
+  - route/page registration
+  - UI component
+  - API/type usage
+  - test or fixture update

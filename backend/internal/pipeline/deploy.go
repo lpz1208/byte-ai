@@ -1,14 +1,14 @@
 package pipeline
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"log"
-	"os/exec"
+	"os"
 	"strings"
 
 	"github.com/super-individual/backend/internal/config"
+	gitpkg "github.com/super-individual/backend/internal/git"
 	"github.com/super-individual/backend/internal/llm"
 	"github.com/super-individual/backend/internal/workspace"
 )
@@ -17,15 +17,27 @@ import (
 // generates a commit message, creates a stash as rollback point, and
 // requests human approval.
 type DeployStage struct {
-	llm *llm.Client
-	ws  *workspace.Workspace
-	cfg *config.Config
+	llm       *llm.Client
+	ws        *workspace.Workspace
+	cfg       *config.Config
+	gitClient *gitpkg.Client
 }
 
 // NewDeployStage constructs a DeployStage.
 func NewDeployStage(c *llm.Client, ws *workspace.Workspace, cfg *config.Config) *DeployStage {
-	return &DeployStage{llm: c, ws: ws, cfg: cfg}
+	// git client is created lazily in Process() when workingDir is known.
+	// At construction time, workspace may be nil (normal during startup).
+	var gc *gitpkg.Client
+	if ws != nil {
+		gc, _ = gitpkg.NewClientFromWorkspace(ws,
+			gitpkg.WithGitHubToken(os.Getenv("GITHUB_TOKEN")),
+		)
+	}
+	return &DeployStage{llm: c, ws: ws, cfg: cfg, gitClient: gc}
 }
+
+// GitClient returns the underlying git client for external callers.
+func (s *DeployStage) GitClient() *gitpkg.Client { return s.gitClient }
 
 func (s *DeployStage) Name() string    { return "deploy" }
 func (s *DeployStage) Type() StageType { return StageTypeDeploy }
@@ -39,7 +51,7 @@ func (s *DeployStage) HumanIntervention() *InterventionPoint {
 
 // Process executes the deploy stage.
 func (s *DeployStage) Process(ctx context.Context, input *StageInput) (*StageOutput, error) {
-	log.Printf("[Deploy] ====== 部署阶段开始 ======")
+	log.Printf("[Deploy] ====== deploy stage start ======")
 
 	select {
 	case <-ctx.Done():
@@ -59,7 +71,55 @@ func (s *DeployStage) Process(ctx context.Context, input *StageInput) (*StageOut
 		return nil, fmt.Errorf("deploy: no working directory")
 	}
 
-	log.Printf("[Deploy] 工作目录: %s", workingDir)
+	// Ensure gitClient is scoped to the correct working directory.
+	gc := s.gitClient
+	if gc == nil || gc.WorkingDir() != workingDir {
+		var err error
+		gc, err = gitpkg.NewClient(workingDir,
+			gitpkg.WithGitHubToken(os.Getenv("GITHUB_TOKEN")),
+		)
+		if err != nil {
+			return nil, fmt.Errorf("deploy: %w", err)
+		}
+	}
+
+	log.Printf("[Deploy] working directory: %s", workingDir)
+
+	if !s.validationPassed(input.StageData) {
+		return &StageOutput{
+			Result: "Deploy blocked: lint and tests must pass before delivery.",
+			Data: map[string]interface{}{
+				"deploy_ready":   false,
+				"deploy_blocked": true,
+				"lint_passed":    input.StageData["lint_passed"],
+				"test_passed":    input.StageData["test_passed"],
+				"lint_blocked":   input.StageData["lint_blocked"],
+				"test_blocked":   input.StageData["test_blocked"],
+				"lint_status":    s.checkStatus(input.StageData, "lint"),
+				"test_status":    s.checkStatus(input.StageData, "test"),
+				"message":        "Lint or tests failed; commit, push, and PR creation are blocked.",
+			},
+			Confidence:          0.2,
+			RequiresHumanReview: true,
+		}, nil
+	}
+
+	gitInfo, gitReady, err := s.ensureDeployGit(ctx, gc, workingDir, input)
+	if err != nil {
+		return nil, err
+	}
+	if !gitReady {
+		return &StageOutput{
+			Result: "Git remote is required before creating a pull request.",
+			Data: map[string]interface{}{
+				"git_setup_required": true,
+				"git_status":         gitInfo,
+				"message":            "Missing origin remote. Enter a GitHub repository URL or local-only to create a local commit only.",
+			},
+			Confidence:          0.6,
+			RequiresHumanReview: true,
+		}, nil
+	}
 
 	// Collect modified files from develop stage
 	modifiedFiles := ExtractStringSlice(input.StageData, "success_files")
@@ -67,36 +127,52 @@ func (s *DeployStage) Process(ctx context.Context, input *StageInput) (*StageOut
 		modifiedFiles = ExtractStringSlice(input.StageData, "file_paths")
 	}
 
-	log.Printf("[Deploy] 待部署文件: %d 个", len(modifiedFiles))
+	log.Printf("[Deploy] files pending deploy: %d", len(modifiedFiles))
 
 	// Step 1: Create a stash as rollback point
-	log.Printf("[Deploy] 创建 git stash 回滚点...")
-	_, _ = s.runGit(workingDir, "stash", "push", "-m", "super-individual-rollback")
+	log.Printf("[Deploy] creating git stash rollback point...")
+	_ = gc.StashPush(ctx, "super-individual-rollback", false)
 
 	// Step 2: Stage modified files
-	log.Printf("[Deploy] 暂存文件到 git...")
+	log.Printf("[Deploy] staging files in git...")
 	var stagedFiles []string
 	for _, f := range modifiedFiles {
-		if err := s.runGitCheck(workingDir, "add", f); err == nil {
+		if err := gc.Add(ctx, f); err == nil {
 			stagedFiles = append(stagedFiles, f)
 		} else {
-			log.Printf("[Deploy] ⚠ 暂存失败: %s (%v)", f, err)
+			log.Printf("[Deploy] failed to stage file: %s (%v)", f, err)
 		}
 	}
-	log.Printf("[Deploy] 成功暂存 %d/%d 个文件", len(stagedFiles), len(modifiedFiles))
+	log.Printf("[Deploy] staged %d/%d files", len(stagedFiles), len(modifiedFiles))
 
 	// Step 3: Show git status
-	statusOutput, _ := s.runGit(workingDir, "status", "--short")
-	log.Printf("[Deploy] Git 状态: %s", strings.TrimSpace(statusOutput))
+	statusResult, _ := gc.Status(ctx)
+	statusOutput := ""
+	if statusResult != nil {
+		statusOutput = statusResult.Raw
+	}
+	log.Printf("[Deploy] git status: %s", strings.TrimSpace(statusOutput))
 
 	// Step 4: Show diff stat
-	diffStat, _ := s.runGit(workingDir, "diff", "--stat", "--cached")
-	log.Printf("[Deploy] 变更统计: %s", strings.TrimSpace(diffStat))
+	diffResult, _ := gc.Diff(ctx, "", "", true)
+	diffStat := ""
+	if diffResult != nil {
+		diffStat = diffResult.Stat
+	}
+	log.Printf("[Deploy] diff stat: %s", strings.TrimSpace(diffStat))
 
 	// Step 5: Generate commit message from requirement
 	requirement := ExtractString(input.StageData, "user_story")
 	commitMsg := s.generateCommitMessage(requirement, stagedFiles)
-	log.Printf("[Deploy] 生成提交信息: %s", strings.Split(commitMsg, "\n")[0])
+	log.Printf("[Deploy] generated commit message: %s", strings.Split(commitMsg, "\n")[0])
+
+	// Deploy options for user to choose from.
+	deployOptions := []map[string]string{
+		{"key": "commit-only", "label": "Commit only (local commit, no push)"},
+		{"key": "commit-push", "label": "Commit and push"},
+		{"key": "commit-push-pr", "label": "Commit, push, and create PR"},
+		{"key": "skip", "label": "Skip Git operations"},
+	}
 
 	data := map[string]interface{}{
 		"staged_files":   stagedFiles,
@@ -104,9 +180,15 @@ func (s *DeployStage) Process(ctx context.Context, input *StageInput) (*StageOut
 		"diff_stat":      diffStat,
 		"commit_message": commitMsg,
 		"rollback_point": "super-individual-rollback stash created",
+		"deploy_ready":   len(stagedFiles) > 0,
+		"git_remote":     gitInfo,
+		"deploy_options": deployOptions,
+	}
+	if warnings := s.validationWarnings(input.StageData); len(warnings) > 0 {
+		data["deploy_warnings"] = warnings
 	}
 
-	log.Printf("[Deploy] ====== 部署准备完成: %d 个文件已暂存，等待审批 ======", len(stagedFiles))
+	log.Printf("[Deploy] deploy preparation complete: %d staged files, waiting for approval", len(stagedFiles))
 
 	return &StageOutput{
 		Result:              fmt.Sprintf("Staged %d files for commit. Ready for deploy approval.", len(stagedFiles)),
@@ -115,6 +197,77 @@ func (s *DeployStage) Process(ctx context.Context, input *StageInput) (*StageOut
 		RequiresHumanReview: true,
 		FilesModified:       stagedFiles,
 	}, nil
+}
+
+func (s *DeployStage) validationPassed(data map[string]interface{}) bool {
+	if data == nil {
+		return false
+	}
+	lintStatus := s.checkStatus(data, "lint")
+	testStatus := s.checkStatus(data, "test")
+	return lintStatus != "failed" && lintStatus != "blocked" &&
+		testStatus != "failed" && testStatus != "blocked"
+}
+
+func (s *DeployStage) validationWarnings(data map[string]interface{}) []string {
+	var warnings []string
+	if s.checkStatus(data, "lint") == "skipped" {
+		warnings = append(warnings, "Lint command was not configured; lint checks were skipped.")
+	}
+	if s.checkStatus(data, "test") == "skipped" {
+		warnings = append(warnings, "Test command was not configured; automated tests were skipped.")
+	}
+	return warnings
+}
+
+func (s *DeployStage) checkStatus(data map[string]interface{}, check string) string {
+	if data == nil {
+		return "blocked"
+	}
+	if status, _ := data[check+"_status"].(string); status != "" {
+		return status
+	}
+	if blocked, _ := data[check+"_blocked"].(bool); blocked {
+		return "blocked"
+	}
+	if passed, ok := data[check+"_passed"].(bool); ok {
+		if passed {
+			return "passed"
+		}
+		return "failed"
+	}
+	return "skipped"
+}
+
+func (s *DeployStage) ensureDeployGit(ctx context.Context, gc *gitpkg.Client, workingDir string, input *StageInput) (string, bool, error) {
+	if !gc.IsGitRepo(ctx) {
+		if err := gc.Init(ctx); err != nil {
+			return "", false, fmt.Errorf("deploy: git init failed: %w", err)
+		}
+		_ = gc.SetUserConfig(ctx, "Sandbox", "sandbox@super-individual.local")
+	}
+
+	remote, err := gc.GetRemoteURL(ctx, "origin")
+	if err == nil && strings.TrimSpace(remote) != "" {
+		return strings.TrimSpace(remote), true, nil
+	}
+
+	answer := strings.TrimSpace(input.HumanInputs["deploy"])
+	if answer == "" {
+		return "missing origin", false, nil
+	}
+	if strings.EqualFold(answer, "local-only") || strings.Contains(strings.ToLower(answer), "local only") {
+		return "local-only", true, nil
+	}
+	if remoteURL := gitpkg.ExtractRemoteURL(answer); remoteURL != "" {
+		if err := gc.AddRemote(ctx, "origin", remoteURL); err != nil {
+			if setErr := gc.SetRemoteURL(ctx, "origin", remoteURL); setErr != nil {
+				return "", false, fmt.Errorf("deploy: set origin remote failed: %w", setErr)
+			}
+		}
+		return remoteURL, true, nil
+	}
+	return "missing origin", false, nil
 }
 
 // generateCommitMessage creates a meaningful commit message from the requirement and files.
@@ -143,23 +296,201 @@ func (s *DeployStage) generateCommitMessage(requirement string, files []string) 
 	return sb.String()
 }
 
-// runGit executes a git command and returns its combined stdout+stderr output.
-func (s *DeployStage) runGit(workingDir string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
-	cmd.Dir = workingDir
+// CommitOnly performs git add + commit without push.
+// Returns (commitSHA, branchName, error).
+func (s *DeployStage) CommitOnly(ctx context.Context, workingDir string, commitMsg string, pipelineID string) (string, string, error) {
+	log.Printf("[Deploy] ====== running git commit (local only) ======")
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	gc, err := gitpkg.NewClient(workingDir,
+		gitpkg.WithGitHubToken(os.Getenv("GITHUB_TOKEN")),
+	)
+	if err != nil {
+		return "", "", fmt.Errorf("deploy commit-only: %w", err)
+	}
 
-	err := cmd.Run()
-	output := stdout.String() + stderr.String()
-	return output, err
+	branchName := fmt.Sprintf("feat/super-individual-%s", shortID(pipelineID))
+	log.Printf("[Deploy] branch: %s", branchName)
+
+	// Create and checkout a new branch.
+	if err := gc.CheckoutNewBranch(ctx, branchName); err != nil {
+		log.Printf("[Deploy] checkout -b failed (%v), trying checkout", err)
+		if err2 := gc.Checkout(ctx, branchName); err2 != nil {
+			return "", "", fmt.Errorf("failed to checkout branch %s: %w", branchName, err2)
+		}
+	}
+
+	// Commit staged changes.
+	result, err := gc.Commit(ctx, commitMsg)
+	if err != nil {
+		return "", "", fmt.Errorf("git commit failed: %w", err)
+	}
+	log.Printf("[Deploy] commit succeeded (local only): sha=%s", result.SHA)
+
+	return result.SHA, branchName, nil
 }
 
-// runGitCheck executes a git command and returns only the error.
-func (s *DeployStage) runGitCheck(workingDir string, args ...string) error {
-	cmd := exec.Command("git", args...)
-	cmd.Dir = workingDir
-	return cmd.Run()
+// CommitAndPush performs git add + commit + push without creating a PR.
+// Returns (commitSHA, branchName, error).
+func (s *DeployStage) CommitAndPush(ctx context.Context, workingDir string, commitMsg string, pipelineID string) (string, string, error) {
+	log.Printf("[Deploy] ====== running git commit + push ======")
+
+	gc, err := gitpkg.NewClient(workingDir,
+		gitpkg.WithGitHubToken(os.Getenv("GITHUB_TOKEN")),
+	)
+	if err != nil {
+		return "", "", fmt.Errorf("deploy commit-push: %w", err)
+	}
+
+	branchName := fmt.Sprintf("feat/super-individual-%s", shortID(pipelineID))
+	log.Printf("[Deploy] branch: %s", branchName)
+
+	// Create and checkout a new branch.
+	if err := gc.CheckoutNewBranch(ctx, branchName); err != nil {
+		log.Printf("[Deploy] checkout -b failed (%v), trying checkout", err)
+		if err2 := gc.Checkout(ctx, branchName); err2 != nil {
+			return "", "", fmt.Errorf("failed to checkout branch %s: %w", branchName, err2)
+		}
+	}
+
+	// Commit staged changes.
+	result, err := gc.Commit(ctx, commitMsg)
+	if err != nil {
+		return "", "", fmt.Errorf("git commit failed: %w", err)
+	}
+	commitSHA := result.SHA
+	log.Printf("[Deploy] commit succeeded: sha=%s", commitSHA)
+
+	// Check remote before push.
+	remote, remoteErr := gc.GetRemoteURL(ctx, "origin")
+	if remoteErr != nil || remote == "local-only" || strings.TrimSpace(remote) == "" {
+		log.Printf("[Deploy] no origin remote, skipping push")
+		return commitSHA, branchName, nil
+	}
+
+	// Push to remote.
+	if err := gc.PushToBranch(ctx, "origin", branchName); err != nil {
+		return commitSHA, branchName, fmt.Errorf("git push failed: %w", err)
+	}
+	log.Printf("[Deploy] push succeeded")
+
+	return commitSHA, branchName, nil
+}
+
+// Commit performs git commit and push after human approval.
+// It creates a feature branch, commits staged files, pushes, and returns the commit SHA.
+func (s *DeployStage) Commit(ctx context.Context, workingDir string, commitMsg string, pipelineID string) (string, string, error) {
+	log.Printf("[Deploy] ====== running git commit ======")
+
+	gc, err := gitpkg.NewClient(workingDir,
+		gitpkg.WithGitHubToken(os.Getenv("GITHUB_TOKEN")),
+	)
+	if err != nil {
+		return "", "", fmt.Errorf("deploy commit: %w", err)
+	}
+
+	// Generate branch name from pipeline ID prefix.
+	branchName := fmt.Sprintf("feat/super-individual-%s", shortID(pipelineID))
+	log.Printf("[Deploy] branch: %s", branchName)
+
+	// Step 1: Create and checkout a new branch.
+	if err := gc.CheckoutNewBranch(ctx, branchName); err != nil {
+		// Branch may already exist; try just checking it out.
+		log.Printf("[Deploy] checkout -b failed (%v), trying checkout", err)
+		if err2 := gc.Checkout(ctx, branchName); err2 != nil {
+			return "", "", fmt.Errorf("failed to checkout branch %s: %w", branchName, err2)
+		}
+	}
+
+	// Step 2: Commit staged changes.
+	result, err := gc.Commit(ctx, commitMsg)
+	if err != nil {
+		return "", "", fmt.Errorf("git commit failed: %w", err)
+	}
+	commitSHA := result.SHA
+	log.Printf("[Deploy] commit succeeded: sha=%s", commitSHA)
+
+	remote, remoteErr := gc.GetRemoteURL(ctx, "origin")
+	if remoteErr != nil || remote == "local-only" || strings.TrimSpace(remote) == "" {
+		log.Printf("[Deploy] no origin remote, skipping push")
+		return commitSHA, branchName, nil
+	}
+
+	// Step 3: Push to remote.
+	if err := gc.PushToBranch(ctx, "origin", branchName); err != nil {
+		return commitSHA, branchName, fmt.Errorf("git push failed: %w", err)
+	}
+	log.Printf("[Deploy] push succeeded")
+
+	return commitSHA, branchName, nil
+}
+
+// CreatePullRequest creates a PR on GitHub or returns instructions for manual creation.
+func (s *DeployStage) CreatePullRequest(ctx context.Context, workingDir, title, body, branchName string) (string, error) {
+	log.Printf("[Deploy] ====== creating pull request ======")
+
+	gc, err := gitpkg.NewClient(workingDir,
+		gitpkg.WithGitHubToken(os.Getenv("GITHUB_TOKEN")),
+	)
+	if err != nil {
+		return "", fmt.Errorf("deploy PR: %w", err)
+	}
+
+	remoteURL, err := gc.GetRemoteURL(ctx, "origin")
+	if err != nil {
+		log.Printf("[Deploy] failed to get remote URL: %v", err)
+		return "", nil // not an error, just no PR
+	}
+
+	log.Printf("[Deploy] Remote URL: %s", remoteURL)
+
+	// Parse owner/repo from remote URL.
+	owner, repo := gitpkg.ParseRemoteURL(remoteURL)
+	if owner == "" || repo == "" {
+		// Not GitHub, return manual instructions.
+		manualURL := fmt.Sprintf("%s/compare/%s", remoteURL, branchName)
+		log.Printf("[Deploy] non-GitHub remote, create PR manually: %s", manualURL)
+		return manualURL, nil
+	}
+
+	// Try GitHub API.
+	token := os.Getenv("GITHUB_TOKEN")
+	if token == "" {
+		log.Printf("[Deploy] GITHUB_TOKEN not set, returning manual URL")
+		manualURL := fmt.Sprintf("https://github.com/%s/%s/compare/%s", owner, repo, branchName)
+		return manualURL, nil
+	}
+
+	ghClient := gitpkg.NewGitHubClient(token, owner, repo)
+	pr, err := ghClient.CreatePullRequest(ctx, gitpkg.CreatePROpts{
+		Title: title,
+		Body:  body,
+		Head:  branchName,
+		Base:  "main",
+	})
+	if err != nil {
+		log.Printf("[Deploy] GitHub API PR creation failed: %v", err)
+		manualURL := fmt.Sprintf("https://github.com/%s/%s/compare/%s", owner, repo, branchName)
+		return manualURL, nil
+	}
+
+	log.Printf("[Deploy] PR created: %s", pr.HTMLURL)
+	return pr.HTMLURL, nil
+}
+
+// shortID returns the first 8 characters of an ID for branch naming.
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+// writeFileToDisk writes content to a file in the working directory, creating
+// parent directories as needed. Returns the relative path written.
+func writeFileToDisk(workingDir, relPath, content string) error {
+	gc, err := gitpkg.NewClient(workingDir)
+	if err != nil {
+		return err
+	}
+	return gc.WriteFile(relPath, content)
 }

@@ -17,7 +17,6 @@ import (
 	"github.com/super-individual/backend/internal/orchestrator"
 	"github.com/super-individual/backend/internal/permission"
 	"github.com/super-individual/backend/internal/pipeline"
-	"github.com/super-individual/backend/internal/wsmanager"
 )
 
 // Router represents the HTTP router with orchestrator and WebSocket support.
@@ -25,16 +24,17 @@ type Router struct {
 	engine       *gin.Engine
 	orchestrator *orchestrator.Orchestrator
 	hub          *Hub
-	wsMgr        *wsmanager.Manager
+	wsMgr        orchestrator.WorkspaceManager
+	metrics      orchestrator.MetricsStore
 	upgrader     websocket.Upgrader
 }
 
 // NewRouter creates a new router wired to the given orchestrator, WebSocket hub, and workspace manager.
-func NewRouter(orch *orchestrator.Orchestrator, hub *Hub, wsMgr *wsmanager.Manager) *Router {
+func NewRouter(orch *orchestrator.Orchestrator, hub *Hub, wsMgr orchestrator.WorkspaceManager, metricsStore orchestrator.MetricsStore) *Router {
 	gin.SetMode(gin.DebugMode) // DebugMode enables colored logs
 	engine := gin.New()
 	engine.Use(gin.Recovery())
-	engine.Use(gin.Logger())   // Use built-in logger with colors
+	engine.Use(gin.Logger()) // Use built-in logger with colors
 	engine.Use(corsMiddleware())
 
 	r := &Router{
@@ -42,6 +42,7 @@ func NewRouter(orch *orchestrator.Orchestrator, hub *Hub, wsMgr *wsmanager.Manag
 		orchestrator: orch,
 		hub:          hub,
 		wsMgr:        wsMgr,
+		metrics:      metricsStore,
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  1024,
 			WriteBufferSize: 1024,
@@ -70,27 +71,53 @@ func (r *Router) setupRoutes() {
 			pipeline.GET("/status/:id", r.getPipelineStatus)
 			pipeline.POST("/input", r.injectInput)
 			pipeline.POST("/resume/:id", r.resumePipeline)
+			pipeline.POST("/replay", r.replayPipeline)
 			pipeline.GET("/list", r.listPipelines)
 			pipeline.DELETE("/:id", r.deletePipeline)
 			pipeline.POST("/abort/:id", r.abortPipeline)
 			pipeline.POST("/permission", r.resolvePermission)
-				pipeline.GET("/stream/:id", r.streamPipeline)
+			pipeline.GET("/stream/:id", r.streamPipeline)
 		}
 
-			// Workspace routes
-			ws := api.Group("/workspace")
-			{
-				ws.GET("/files/:id", r.listWorkspaceFiles)
-				ws.GET("/file/:id/*path", r.readWorkspaceFile)
-				ws.POST("/open/:id", r.openWorkspace)
-				ws.POST("/create", r.createWorkspace)
-				ws.GET("/list", r.listWorkspaces)
-				ws.DELETE("/:id", r.deleteWorkspace)
-				ws.GET("/browse", r.browseDir)
-			}
+		// Workspace routes
+		ws := api.Group("/workspace")
+		{
+			ws.GET("/files/:id", r.listWorkspaceFiles)
+			ws.GET("/file/:id/*path", r.readWorkspaceFile)
+			ws.POST("/open/:id", r.openWorkspace)
+			ws.POST("/create", r.createWorkspace)
+			ws.GET("/list", r.listWorkspaces)
+			ws.DELETE("/:id", r.deleteWorkspace)
+			ws.GET("/browse", r.browseDir)
+		}
 
-			// Chat API
-			api.POST("/chat", r.chatHandler)
+		// Chat API
+		api.POST("/chat", r.chatHandler)
+
+		api.GET("/skills", r.listSkills)
+
+		knowledge := api.Group("/knowledge")
+		{
+			knowledge.GET("/recall/:id", r.getKnowledgeRecall)
+		}
+
+		crossstack := api.Group("/crossstack")
+		{
+			crossstack.GET("/facts/:id", r.getCrossStackFacts)
+		}
+
+		reports := api.Group("/reports")
+		{
+			reports.GET("/:id", r.getRunReport)
+		}
+
+		// Metrics API — token/cost/latency observability
+		metrics := api.Group("/metrics")
+		{
+			metrics.GET("/summary", r.getMetricsSummary)
+			metrics.GET("", r.listMetrics)
+			metrics.GET("/:id", r.getMetricsByID)
+		}
 	}
 
 	// WebSocket endpoint
@@ -100,7 +127,7 @@ func (r *Router) setupRoutes() {
 // healthCheck handles health check requests.
 func (r *Router) healthCheck(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
-		"status":   "ok",
+		"status":     "ok",
 		"ws_clients": r.hub.ClientCount(),
 	})
 }
@@ -202,6 +229,25 @@ func (r *Router) resumePipeline(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 
+// replayPipeline clears downstream stages and resumes from a selected stage.
+func (r *Router) replayPipeline(c *gin.Context) {
+	var req struct {
+		PipelineID string `json:"pipeline_id" binding:"required"`
+		Stage      string `json:"stage" binding:"required"`
+		Input      string `json:"input,omitempty"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	state, err := r.orchestrator.ReplayFromStage(c.Request.Context(), req.PipelineID, req.Stage, req.Input)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, state)
+}
+
 // listPipelines handles list pipelines requests.
 func (r *Router) listPipelines(c *gin.Context) {
 	var states []*pipeline.PipelineState
@@ -219,14 +265,14 @@ func (r *Router) listPipelines(c *gin.Context) {
 	}
 
 	type pipelineSummary struct {
-		ID            string    `json:"id"`
-		Status        string    `json:"status"`
-		CurrentStage  string    `json:"current_stage"`
-		Input         string    `json:"input"`
-		ActiveStages  []string  `json:"active_stages"`
-		WorkspaceID   string    `json:"workspace_id"`
-		CreatedAt     time.Time `json:"created_at"`
-		UpdatedAt     time.Time `json:"updated_at"`
+		ID           string    `json:"id"`
+		Status       string    `json:"status"`
+		CurrentStage string    `json:"current_stage"`
+		Input        string    `json:"input"`
+		ActiveStages []string  `json:"active_stages"`
+		WorkspaceID  string    `json:"workspace_id"`
+		CreatedAt    time.Time `json:"created_at"`
+		UpdatedAt    time.Time `json:"updated_at"`
 	}
 
 	summaries := make([]pipelineSummary, 0, len(states))
@@ -247,6 +293,46 @@ func (r *Router) listPipelines(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, summaries)
+}
+
+func (r *Router) listSkills(c *gin.Context) {
+	c.JSON(http.StatusOK, r.orchestrator.ListSkills())
+}
+
+func (r *Router) getKnowledgeRecall(c *gin.Context) {
+	hits, err := r.orchestrator.KnowledgeRecall(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, hits)
+}
+
+func (r *Router) getCrossStackFacts(c *gin.Context) {
+	facts, err := r.orchestrator.CrossStackFacts(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, facts)
+}
+
+func (r *Router) getRunReport(c *gin.Context) {
+	report, err := r.orchestrator.Report(c.Param("id"))
+	if err != nil {
+		// Return empty report instead of 404 — frontend expects 200.
+		c.JSON(http.StatusOK, gin.H{
+			"path":    "",
+			"content": "",
+			"size":    0,
+		})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"path":    report.Path,
+		"content": report.Content,
+		"size":    report.Size,
+	})
 }
 
 // deletePipeline handles delete pipeline requests.
@@ -343,7 +429,6 @@ func openInSystem(path string) error {
 		return exec.Command("xdg-open", path).Start()
 	}
 }
-
 
 // createWorkspace creates a new workspace from a local directory.
 func (r *Router) createWorkspace(c *gin.Context) {
@@ -551,6 +636,62 @@ func (r *Router) pipelineWebSocket(c *gin.Context) {
 func (r *Router) Serve(addr string) error {
 	log.Printf("[Server] listening on %s", addr)
 	return r.engine.Run(addr)
+}
+
+// --- Metrics API handlers ---
+
+// getMetricsByID returns metrics for a single pipeline.
+func (r *Router) getMetricsByID(c *gin.Context) {
+	id := c.Param("id")
+	if r.metrics == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "metrics not available"})
+		return
+	}
+	record, ok := r.metrics.Get(id)
+	if !ok && r.orchestrator != nil {
+		r.orchestrator.BackfillMetrics()
+		record, ok = r.metrics.Get(id)
+	}
+	if !ok {
+		// Return empty metrics instead of 404 — frontend expects 200.
+		c.JSON(http.StatusOK, gin.H{
+			"pipeline_id":       id,
+			"total_tokens":      0,
+			"total_cost":        0,
+			"total_duration_ms": 0,
+			"stages":            []interface{}{},
+		})
+		return
+	}
+	c.JSON(http.StatusOK, record)
+}
+
+// listMetrics returns metrics for all pipelines.
+func (r *Router) listMetrics(c *gin.Context) {
+	if r.metrics == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "metrics not available"})
+		return
+	}
+	records := r.metrics.List()
+	if len(records) == 0 && r.orchestrator != nil {
+		r.orchestrator.BackfillMetrics()
+		records = r.metrics.List()
+	}
+	c.JSON(http.StatusOK, records)
+}
+
+// getMetricsSummary returns aggregated metrics statistics.
+func (r *Router) getMetricsSummary(c *gin.Context) {
+	if r.metrics == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "metrics not available"})
+		return
+	}
+	summary := r.metrics.Summary()
+	if summary.TotalPipelines == 0 && r.orchestrator != nil {
+		r.orchestrator.BackfillMetrics()
+		summary = r.metrics.Summary()
+	}
+	c.JSON(http.StatusOK, summary)
 }
 
 // corsMiddleware sets CORS headers for development.

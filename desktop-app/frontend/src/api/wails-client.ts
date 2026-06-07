@@ -6,6 +6,7 @@ import {
   GetPipelineStatus,
   InjectPipelineInput,
   ResumePipeline,
+  ReplayPipeline,
   ListPipelines,
   DeletePipeline,
   AbortPipeline,
@@ -15,7 +16,14 @@ import {
   BrowseFolder,
   ListWorkspaceFiles,
   ReadWorkspaceFile,
-  Chat
+  Chat,
+  GetMetricsSummary,
+  ListMetrics,
+  GetPipelineMetrics,
+  ListSkills,
+  GetKnowledgeRecall,
+  GetCrossStackFacts,
+  GetRunReport
 } from '../../wailsjs/go/main/App'
 
 // 从 Wails 生成的类型定义
@@ -68,6 +76,15 @@ export const pipelineApi = {
     }
   },
 
+  replay: async (pipelineId: string, stage: string, input = ''): Promise<Pipeline> => {
+    try {
+      return await ReplayPipeline(pipelineId, stage, input)
+    } catch (error) {
+      console.error('[PipelineAPI] Replay failed:', error)
+      throw error
+    }
+  },
+
   // 列出流水线
   list: async (workspaceId?: string): Promise<Pipeline[]> => {
     try {
@@ -99,6 +116,16 @@ export const pipelineApi = {
       throw error
     }
   }
+}
+
+export const observabilityApi = {
+  summary: async (): Promise<Record<string, any>> => GetMetricsSummary(),
+  listMetrics: async (): Promise<Record<string, any>[]> => ListMetrics(),
+  pipelineMetrics: async (id: string): Promise<Record<string, any>> => GetPipelineMetrics(id),
+  skills: async (): Promise<Record<string, any>> => ListSkills(),
+  knowledgeRecall: async (id: string): Promise<Record<string, any>[]> => GetKnowledgeRecall(id),
+  crossStackFacts: async (id: string): Promise<Record<string, any>> => GetCrossStackFacts(id),
+  runReport: async (id: string): Promise<Record<string, any>> => GetRunReport(id)
 }
 
 // Workspace API

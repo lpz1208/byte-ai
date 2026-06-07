@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"sync"
+	"time"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
@@ -17,6 +19,16 @@ type GLMChatModel struct {
 	tools       []*schema.ToolInfo
 	maxTokens   int
 	temperature float64
+	mu          sync.Mutex
+	metrics     *CallMetrics
+}
+
+// CallMetrics aggregates model usage for one stage execution.
+type CallMetrics struct {
+	Tokens     int
+	DurationMS int64
+	Cost       float64
+	Calls      int
 }
 
 // NewGLMChatModel creates a new GLMChatModel wrapping an existing llm.Client.
@@ -25,20 +37,25 @@ func NewGLMChatModel(client *llm.Client, maxTokens int, temperature float64) *GL
 		client:      client,
 		maxTokens:   maxTokens,
 		temperature: temperature,
+		metrics:     &CallMetrics{},
 	}
 }
 
 // Generate implements model.BaseChatModel.
 func (m *GLMChatModel) Generate(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.Message, error) {
 	llmMsgs := einoMessagesToLLM(input)
+	start := time.Now()
 
 	// If tools are configured, use tool-calling path
 	if len(m.tools) > 0 {
-		return m.generateWithTools(ctx, llmMsgs)
+		msg, err := m.generateWithTools(ctx, llmMsgs)
+		m.recordMessageMetrics(msg, time.Since(start), err)
+		return msg, err
 	}
 
 	content, tokenUsage, err := m.client.ChatMessages(llmMsgs)
 	if err != nil {
+		m.recordUsage(nil, time.Since(start), err)
 		return nil, err
 	}
 
@@ -52,6 +69,7 @@ func (m *GLMChatModel) Generate(ctx context.Context, input []*schema.Message, op
 			},
 		}
 	}
+	m.recordUsage(tokenUsage, time.Since(start), nil)
 	return result, nil
 }
 
@@ -99,6 +117,45 @@ func (m *GLMChatModel) generateWithTools(ctx context.Context, llmMsgs []llm.Mess
 		}
 	}
 	return msg, nil
+}
+
+func (m *GLMChatModel) recordMessageMetrics(msg *schema.Message, duration time.Duration, err error) {
+	if msg == nil || msg.ResponseMeta == nil || msg.ResponseMeta.Usage == nil {
+		m.recordUsage(nil, duration, err)
+		return
+	}
+	usage := &llm.TokenUsage{
+		PromptTokens:     msg.ResponseMeta.Usage.PromptTokens,
+		CompletionTokens: msg.ResponseMeta.Usage.CompletionTokens,
+		TotalTokens:      msg.ResponseMeta.Usage.TotalTokens,
+	}
+	m.recordUsage(usage, duration, err)
+}
+
+func (m *GLMChatModel) recordUsage(usage *llm.TokenUsage, duration time.Duration, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.metrics.Calls++
+	m.metrics.DurationMS += duration.Milliseconds()
+	if usage != nil {
+		m.metrics.Tokens += usage.TotalTokens
+	}
+	// Keep a deterministic rough cost until provider-specific prices are configured.
+	m.metrics.Cost = float64(m.metrics.Tokens) * 0.00001
+}
+
+// ResetMetrics clears accumulated usage. Call this at the start of a stage.
+func (m *GLMChatModel) ResetMetrics() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	*m.metrics = CallMetrics{}
+}
+
+// MetricsSnapshot returns accumulated model usage for the current stage.
+func (m *GLMChatModel) MetricsSnapshot() CallMetrics {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return *m.metrics
 }
 
 // einoToolToAnthropic converts an Eino schema.ToolInfo to an Anthropic-compatible tool definition.
@@ -150,6 +207,7 @@ func (m *GLMChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingCha
 		tools:       tools,
 		maxTokens:   m.maxTokens,
 		temperature: m.temperature,
+		metrics:     m.metrics,
 	}
 	return newModel, nil
 }
@@ -174,10 +232,12 @@ func (m *GLMChatModel) ChatStream(ctx context.Context, systemPrompt, userPrompt 
 		schema.UserMessage(userPrompt),
 	}
 	llmMsgs := einoMessagesToLLM(messages)
-	full, _, err := m.client.ChatMessagesStream(llmMsgs, func(chunk string) bool {
+	start := time.Now()
+	full, usage, err := m.client.ChatMessagesStream(llmMsgs, func(chunk string) bool {
 		callback(chunk)
 		return true
 	})
+	m.recordUsage(usage, time.Since(start), err)
 	return full, err
 }
 
@@ -231,4 +291,3 @@ func llmResponseToEino(content string) *schema.Message {
 		Content: content,
 	}
 }
-

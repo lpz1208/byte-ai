@@ -73,7 +73,7 @@ type Skill struct {
 
 // OutputSchema describes the expected JSON output from the LLM.
 type OutputSchema struct {
-	Type   string       `yaml:"type"`
+	Type   string        `yaml:"type"`
 	Fields []FieldSchema `yaml:"fields"`
 }
 
@@ -93,13 +93,17 @@ type Intervention struct {
 
 // Registry holds loaded skills, keyed by name.
 type Registry struct {
-	mu     sync.RWMutex
-	skills map[string]*Skill
+	mu       sync.RWMutex
+	skills   map[string]*Skill
+	patterns map[string]*PatternSkill
 }
 
 // NewRegistry creates an empty skill registry.
 func NewRegistry() *Registry {
-	return &Registry{skills: make(map[string]*Skill)}
+	return &Registry{
+		skills:   make(map[string]*Skill),
+		patterns: make(map[string]*PatternSkill),
+	}
 }
 
 // Load reads all YAML files from dir and registers them.
@@ -113,6 +117,11 @@ func Load(dir string) (*Registry, error) {
 
 	for _, entry := range entries {
 		if entry.IsDir() {
+			if entry.Name() == "patterns" {
+				if err := r.loadPatternDir(filepath.Join(dir, entry.Name())); err != nil {
+					return nil, err
+				}
+			}
 			continue
 		}
 		ext := filepath.Ext(entry.Name())
@@ -127,6 +136,66 @@ func Load(dir string) (*Registry, error) {
 	}
 
 	return r, nil
+}
+
+// PatternSkill describes a reusable requirement pattern that can guide
+// downstream stages without changing orchestrator code.
+type PatternSkill struct {
+	Name              string   `yaml:"name" json:"name"`
+	Label             string   `yaml:"label" json:"label"`
+	Description       string   `yaml:"description" json:"description"`
+	Keywords          []string `yaml:"keywords" json:"keywords"`
+	Complexities      []string `yaml:"complexities" json:"complexities"`
+	AffectedStages    []string `yaml:"affected_stages" json:"affected_stages"`
+	ContextStrategy   string   `yaml:"context_strategy" json:"context_strategy"`
+	GenerationPolicy  string   `yaml:"generation_policy" json:"generation_policy"`
+	TestingPolicy     string   `yaml:"testing_policy" json:"testing_policy"`
+	RequiredArtifacts []string `yaml:"required_artifacts" json:"required_artifacts"`
+	SourcePath        string   `yaml:"-" json:"source_path,omitempty"`
+}
+
+func (r *Registry) loadPatternDir(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("skill: read pattern dir %s: %w", dir, err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		ext := filepath.Ext(entry.Name())
+		if ext != ".yaml" && ext != ".yml" {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		if err := r.loadPatternFile(path); err != nil {
+			return fmt.Errorf("skill: load pattern %s: %w", path, err)
+		}
+	}
+	return nil
+}
+
+func (r *Registry) loadPatternFile(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var p PatternSkill
+	if err := yaml.Unmarshal(data, &p); err != nil {
+		return fmt.Errorf("parse pattern yaml: %w", err)
+	}
+	if p.Name == "" {
+		p.Name = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	}
+	if p.Label == "" {
+		p.Label = p.Name
+	}
+	p.SourcePath = path
+
+	r.mu.Lock()
+	r.patterns[p.Name] = &p
+	r.mu.Unlock()
+	return nil
 }
 
 func (r *Registry) loadFile(path string) error {
@@ -183,6 +252,65 @@ func (r *Registry) List() []*Skill {
 		out = append(out, s)
 	}
 	return out
+}
+
+// ListPatterns returns all pattern skills.
+func (r *Registry) ListPatterns() []*PatternSkill {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]*PatternSkill, 0, len(r.patterns))
+	for _, p := range r.patterns {
+		out = append(out, p)
+	}
+	return out
+}
+
+// MatchPatterns returns pattern skills whose keywords or complexity match.
+func (r *Registry) MatchPatterns(text, complexity string) []*PatternSkill {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	lowerText := strings.ToLower(text)
+	lowerComplexity := strings.ToLower(complexity)
+	var out []*PatternSkill
+	for _, p := range r.patterns {
+		score := 0
+		for _, kw := range p.Keywords {
+			kw = strings.ToLower(strings.TrimSpace(kw))
+			if kw != "" && strings.Contains(lowerText, kw) {
+				score += 2
+			}
+		}
+		for _, c := range p.Complexities {
+			if strings.EqualFold(strings.TrimSpace(c), lowerComplexity) {
+				score++
+			}
+		}
+		if score > 0 {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// PatternContext renders matched patterns into compact prompt context.
+func PatternContext(patterns []*PatternSkill) string {
+	if len(patterns) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for _, p := range patterns {
+		sb.WriteString(fmt.Sprintf("- %s: %s\n", p.Label, p.Description))
+		if p.ContextStrategy != "" {
+			sb.WriteString(fmt.Sprintf("  Context: %s\n", p.ContextStrategy))
+		}
+		if p.GenerationPolicy != "" {
+			sb.WriteString(fmt.Sprintf("  Generation: %s\n", p.GenerationPolicy))
+		}
+		if p.TestingPolicy != "" {
+			sb.WriteString(fmt.Sprintf("  Testing: %s\n", p.TestingPolicy))
+		}
+	}
+	return strings.TrimSpace(sb.String())
 }
 
 // RenderSystemPrompt renders the system prompt template with data.

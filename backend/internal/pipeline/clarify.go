@@ -38,7 +38,7 @@ func NewClarifyStage(c *llm.Client, ws *workspace.Workspace, cfg *config.Config,
 func (s *ClarifyStage) Name() string    { return "clarify" }
 func (s *ClarifyStage) Type() StageType { return StageTypeClarify }
 func (s *ClarifyStage) HumanIntervention() *InterventionPoint {
-	msg := "请回答澄清问题以便流水线继续执行。"
+	msg := "Please answer the clarification questions so the pipeline can continue."
 	if s.skill != nil && s.skill.Intervention != nil && s.skill.Intervention.Message != "" {
 		msg = s.skill.Intervention.Message
 	}
@@ -51,12 +51,13 @@ func (s *ClarifyStage) HumanIntervention() *InterventionPoint {
 
 // Process executes the clarification logic.
 func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOutput, error) {
-	log.Printf("[Clarify] ====== 需求分析阶段开始 ======")
-	log.Printf("[Clarify] 用户输入: %s", TruncateString(input.UserInput, s.cfg.Context.LogPreviewMax))
+	log.Printf("[Clarify] ====== clarify stage start ======")
+	log.Printf("[Clarify] user input: %s", TruncateString(input.UserInput, s.cfg.Context.LogPreviewMax))
+	BeginModelMetrics(s.einoModel)
 
 	select {
 	case <-ctx.Done():
-		log.Printf("[Clarify] 上下文已取消，退出")
+		log.Printf("[Clarify] context canceled")
 		return nil, ctx.Err()
 	default:
 	}
@@ -71,15 +72,15 @@ func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOu
 	if ws != nil {
 		if ft, err := ws.FileTree(); err == nil {
 			fileTree = ft
-			log.Printf("[Clarify] 文件树获取成功: %d 字符", len(fileTree))
+			log.Printf("[Clarify] file tree loaded: %d chars", len(fileTree))
 		} else {
-			log.Printf("[Clarify] 文件树获取失败: %v", err)
+			log.Printf("[Clarify] file tree load failed: %v", err)
 		}
 		// Read key files for context (README, package.json, config files, etc.)
 		keyFilesContent = s.readKeyFiles(ws, fileTree)
-		log.Printf("[Clarify] 关键文件内容: %d 字符", len(keyFilesContent))
+		log.Printf("[Clarify] key file context: %d chars", len(keyFilesContent))
 	} else {
-		log.Printf("[Clarify] 无工作空间上下文")
+		log.Printf("[Clarify] no workspace context available")
 	}
 
 	// Build prompt data with workspace coordination context if available
@@ -90,54 +91,63 @@ func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOu
 	}
 	if input.WorkspaceContext != "" {
 		promptData["WorkspaceContext"] = input.WorkspaceContext
-		log.Printf("[Clarify] 包含工作空间协调上下文: %d 字符", len(input.WorkspaceContext))
+		log.Printf("[Clarify] workspace context included: %d chars", len(input.WorkspaceContext))
 	}
 
 	// Check if this is a resume after human answered clarification questions
 	if answers, ok := input.HumanInputs["clarify"]; ok && answers != "" {
-		log.Printf("[Clarify] 检测到人工回答，进入恢复模式")
+		log.Printf("[Clarify] human clarification answers detected, resuming")
 		return s.resumeWithAnswers(ctx, input, answers, fileTree)
 	}
 
 	// Render prompts from skill or fallback to hardcoded
-	log.Printf("[Clarify] 开始渲染提示词 (使用 skill: %v)", s.skill != nil)
+	log.Printf("[Clarify] rendering prompts (skill: %v)", s.skill != nil)
 	systemPrompt, userPrompt, err := s.renderPrompts(promptData)
 	if err != nil {
-		log.Printf("[Clarify] 渲染提示词失败: %v", err)
+		log.Printf("[Clarify] prompt render failed: %v", err)
 		return nil, fmt.Errorf("clarify: render prompts: %w", err)
 	}
-	log.Printf("[Clarify] 提示词渲染完成: system_prompt_len=%d, user_prompt_len=%d", len(systemPrompt), len(userPrompt))
+	log.Printf("[Clarify] prompts rendered: system_prompt_len=%d, user_prompt_len=%d", len(systemPrompt), len(userPrompt))
 
-	// 调用 LLM
-	log.Printf("[Clarify] ====== 开始调用 LLM ======")
+	// Call LLM.
+	log.Printf("[Clarify] ====== calling LLM ======")
 	resp, err := s.llmChat(ctx, userPrompt, systemPrompt, input.StreamCallback)
 	if err != nil {
-		log.Printf("[Clarify] LLM 调用失败: %v", err)
+		log.Printf("[Clarify] LLM call failed: %v", err)
 		return nil, fmt.Errorf("clarify: LLM call failed: %w", err)
 	}
-	log.Printf("[Clarify] LLM 调用完成: 响应长度=%d 字符", len(resp))
-	log.Printf("[Clarify] LLM 响应预览: %s", TruncateString(resp, s.cfg.Context.LogPreviewMax))
+	if strings.TrimSpace(resp) == "" && input.StreamCallback != nil {
+		log.Printf("[Clarify] empty streaming response, retrying with non-streaming chat")
+		resp, err = s.einoModel.Chat(ctx, systemPrompt, userPrompt)
+		if err != nil {
+			log.Printf("[Clarify] non-streaming retry failed: %v", err)
+			return nil, fmt.Errorf("clarify: LLM retry failed: %w", err)
+		}
+	}
+	log.Printf("[Clarify] LLM call complete: response_len=%d", len(resp))
+	log.Printf("[Clarify] LLM response preview: %s", TruncateString(resp, s.cfg.Context.LogPreviewMax))
 
-	// 解析结果
-	log.Printf("[Clarify] 开始解析 LLM 响应")
+	// Parse the model response.
+	log.Printf("[Clarify] parsing LLM response")
 	data, err := s.parseClarification(resp)
 	if err != nil {
-		log.Printf("[Clarify] 解析响应失败: %v", err)
-		return nil, fmt.Errorf("clarify: parse response: %w", err)
+		log.Printf("[Clarify] parse response failed, using fallback clarification: %v", err)
+		data = s.fallbackClarification(input.UserInput, resp)
 	}
 
 	questions, _ := data["questions"].([]string)
 	requiresHuman := len(questions) > 0
 	complexity, _ := data["complexity"].(string)
 
-	log.Printf("[Clarify] 解析完成: user_story=%s, complexity=%s, questions=%d, requires_human=%v",
+	log.Printf("[Clarify] parse complete: user_story=%s, complexity=%s, questions=%d, requires_human=%v",
 		TruncateString(fmt.Sprintf("%v", data["user_story"]), s.cfg.Context.LogPreviewMax), complexity, len(questions), requiresHuman)
-	log.Printf("[Clarify] ====== 需求分析阶段结束 ======")
+	log.Printf("[Clarify] ====== clarify stage complete ======")
 
-	result := fmt.Sprintf("需求分析完成: %v", data["user_story"])
+	result := fmt.Sprintf("Clarification complete: %v", data["user_story"])
 	// Pass file tree and key files content to downstream stages
 	data["file_tree"] = truncateFileTree(fileTree, s.cfg.Context.FileTreeMax)
 	data["key_files_content"] = keyFilesContent
+	data = AttachModelMetrics(data, s.einoModel)
 
 	return &StageOutput{
 		Result:              result,
@@ -148,6 +158,7 @@ func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOu
 }
 
 func (s *ClarifyStage) resumeWithAnswers(ctx context.Context, input *StageInput, answers, fileTree string) (*StageOutput, error) {
+	BeginModelMetrics(s.einoModel)
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -187,8 +198,7 @@ func (s *ClarifyStage) resumeWithAnswers(ctx context.Context, input *StageInput,
 	} else {
 		systemPrompt = s.buildSystemPromptWithFileTree(fileTree, keyFilesContent)
 		prompt = fmt.Sprintf(
-			"用户最初的需求：\n%s\n\n系统生成了以下澄清问题：\n%v\n\n用户给出了以下回答：\n%s\n\n"+
-				"请结合用户的回答，生成更新后的结构化 JSON 需求分析。questions 数组应为空，因为所有问题都已回答。",
+			"Original request:\n%s\n\nClarification questions:\n%v\n\nUser answers:\n%s\n\nReturn updated clarification JSON with questions as an empty array.",
 			input.UserInput,
 			extractPrevQuestions(input.StageData),
 			answers,
@@ -209,9 +219,10 @@ func (s *ClarifyStage) resumeWithAnswers(ctx context.Context, input *StageInput,
 	// Pass file tree and key files content to downstream stages
 	data["file_tree"] = truncateFileTree(fileTree, s.cfg.Context.FileTreeMax)
 	data["key_files_content"] = keyFilesContent
+	data = AttachModelMetrics(data, s.einoModel)
 
 	return &StageOutput{
-		Result:              fmt.Sprintf("需求分析完成（含回答）: %v", data["user_story"]),
+		Result:              fmt.Sprintf("Clarification complete with answers: %v", data["user_story"]),
 		Data:                data,
 		Confidence:          0.95,
 		RequiresHumanReview: false,
@@ -256,18 +267,17 @@ func truncateFileTree(fileTree string, maxLen int) string {
 
 func (s *ClarifyStage) buildSystemPrompt(fileTree string) string {
 	var sb strings.Builder
-	sb.WriteString("你是一位资深的需求分析师。根据用户的自然语言描述，输出结构化的需求分析 JSON。\n\n")
-	sb.WriteString("## 输出格式\n")
-	sb.WriteString("请只返回一个 JSON 对象，放在 ```json``` 代码块中，包含以下字段：\n")
-	sb.WriteString("- user_story: 字符串 — 简洁的用户故事，格式为「作为一个<角色>，我想要<功能>，以便<价值>」\n")
-	sb.WriteString("- acceptance_criteria: 字符串数组 — 可验证的验收标准\n")
-	sb.WriteString("- affected_areas: 字符串数组 — 涉及的模块/包/页面\n")
-	sb.WriteString("- questions: 字符串数组 — 对模糊之处的澄清问题（如果需求已经清晰则为空数组）\n")
-	sb.WriteString("- complexity: 字符串 — 取值为 \"trivial\"、\"simple\"、\"normal\"、\"complex\" 之一\n")
-	sb.WriteString("  - trivial: 单行修改或配置调整\n")
-	sb.WriteString("  - simple: 单个函数或小功能，无跨模块影响\n")
-	sb.WriteString("  - normal: 子系统内多文件变更\n")
-	sb.WriteString("  - complex: 跨模块变更、新增 API、数据库迁移\n\n")
+	sb.WriteString("You are a senior requirements analyst. Convert the user's request into structured JSON.\n\n")
+	sb.WriteString("## Output Format\n")
+	sb.WriteString("Return only one JSON object inside a ```json``` code block with these fields:\n")
+	sb.WriteString("- user_story: string, concise statement of the request\n")
+	sb.WriteString("- acceptance_criteria: array of verifiable criteria\n")
+	sb.WriteString("- affected_areas: array of likely modules, packages, pages, or files\n")
+	sb.WriteString("- questions: array of clarification questions; empty when the request is clear\n")
+	sb.WriteString("- complexity: one of \"analysis\", \"trivial\", \"simple\", \"normal\", \"complex\"\n")
+	sb.WriteString("- task_type: one of \"analysis\" or \"implementation\"\n")
+	sb.WriteString("- read_only: boolean, true for summarize, analyze, explain, inspect, or report requests\n\n")
+	sb.WriteString("Use complexity \"analysis\", task_type \"analysis\", and read_only true when the user asks for a project summary, analysis, explanation, or report without asking for code changes.\n")
 	return sb.String()
 }
 
@@ -276,15 +286,15 @@ func (s *ClarifyStage) buildSystemPromptWithFileTree(fileTree, keyFilesContent s
 	base := s.buildSystemPrompt("")
 
 	if fileTree != "" {
-		base += "## 项目文件结构\n"
+		base += "## Project File Tree\n"
 		base += "```\n"
 		base += truncateFileTree(fileTree, s.cfg.Context.FileTreeMax)
 		base += "\n```\n\n"
-		base += "请结合文件结构准确识别 affected_areas。\n\n"
+		base += "Use this file tree to identify affected_areas accurately.\n\n"
 	}
 
 	if keyFilesContent != "" {
-		base += "## 关键项目文件\n\n"
+		base += "## Key Project Files\n\n"
 		base += keyFilesContent
 		base += "\n"
 	}
@@ -293,10 +303,9 @@ func (s *ClarifyStage) buildSystemPromptWithFileTree(fileTree, keyFilesContent s
 }
 
 func (s *ClarifyStage) buildInitialPrompt(userInput string) string {
-	prompt := fmt.Sprintf("分析以下需求，输出结构化的 JSON 需求分析：\n\n%s", userInput)
+	prompt := fmt.Sprintf("Analyze the following request and return structured JSON clarification:\n\n%s", userInput)
 	return prompt
 }
-
 
 func (s *ClarifyStage) parseClarification(raw string) (map[string]interface{}, error) {
 	var parsed struct {
@@ -305,14 +314,25 @@ func (s *ClarifyStage) parseClarification(raw string) (map[string]interface{}, e
 		AffectedAreas      []string `json:"affected_areas"`
 		Questions          []string `json:"questions"`
 		Complexity         string   `json:"complexity"`
+		TaskType           string   `json:"task_type"`
+		ReadOnly           bool     `json:"read_only"`
 	}
 
 	if err := ParseJSONRobust(raw, &parsed); err != nil {
 		return nil, err
 	}
 
+	taskType := strings.ToLower(strings.TrimSpace(parsed.TaskType))
+	readOnly := parsed.ReadOnly || taskType == "analysis" || isReadOnlyAnalysisTask(parsed.UserStory)
+	if readOnly {
+		parsed.Complexity = ComplexityAnalysis
+		taskType = "analysis"
+	} else if taskType == "" {
+		taskType = "implementation"
+	}
+
 	switch parsed.Complexity {
-	case "trivial", "simple", "normal", "complex":
+	case ComplexityAnalysis, "trivial", "simple", "normal", "complex":
 	default:
 		parsed.Complexity = "normal"
 	}
@@ -333,8 +353,53 @@ func (s *ClarifyStage) parseClarification(raw string) (map[string]interface{}, e
 		"affected_areas":      parsed.AffectedAreas,
 		"questions":           parsed.Questions,
 		"complexity":          parsed.Complexity,
+		"task_type":           taskType,
+		"read_only":           readOnly,
 	}
 	return data, nil
+}
+
+func (s *ClarifyStage) fallbackClarification(userInput, raw string) map[string]interface{} {
+	userStory := strings.TrimSpace(userInput)
+	if userStory == "" {
+		userStory = "Analyze the current project"
+	}
+	taskType := "implementation"
+	readOnly := false
+	complexity := ComplexityNormal
+	if isReadOnlyAnalysisTask(userStory) {
+		taskType = "analysis"
+		readOnly = true
+		complexity = ComplexityAnalysis
+	}
+	return map[string]interface{}{
+		"user_story":          userStory,
+		"acceptance_criteria": []string{"Produce a useful response for the user's request."},
+		"affected_areas":      []string{},
+		"questions":           []string{},
+		"complexity":          complexity,
+		"task_type":           taskType,
+		"read_only":           readOnly,
+		"raw_clarify":         raw,
+		"fallback_clarify":    true,
+	}
+}
+
+func isReadOnlyAnalysisTask(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" {
+		return false
+	}
+	keywords := []string{
+		"总结", "分析", "解释", "介绍", "说明", "梳理", "报告", "overview", "summarize",
+		"summary", "analyze", "analyse", "explain", "describe", "report", "read only", "read-only",
+	}
+	for _, keyword := range keywords {
+		if strings.Contains(lower, keyword) {
+			return true
+		}
+	}
+	return false
 }
 
 func extractPrevQuestions(stageData map[string]interface{}) []string {

@@ -24,18 +24,18 @@ import (
 // httpClient: HTTP 客户端，用于与后端服务通信
 // backendURL: 后端服务地址（自动检测或通过环境变量配置）
 type App struct {
-	ctx          context.Context
-	httpClient   *http.Client
-	backendURL   string
-	streamMu     sync.Mutex
+	ctx           context.Context
+	httpClient    *http.Client
+	backendURL    string
+	streamMu      sync.Mutex
 	streamCancels map[string]context.CancelFunc
 }
 
 // NewApp 创建应用实例
 // 后端地址按以下优先级确定：
-//   1. BACKEND_PORT 环境变量（如 "9090"）
-//   2. 自动探测 8083 → 8080 端口
-//   3. 默认 http://localhost:8083
+//  1. BACKEND_PORT 环境变量（如 "9090"）
+//  2. 自动探测 8083 → 8080 端口
+//  3. 默认 http://localhost:8083
 func NewApp() *App {
 	backendURL := "http://localhost:8083"
 
@@ -141,8 +141,8 @@ func (a *App) InjectPipelineInput(pipelineID, stage, input string) error {
 
 	reqBody := map[string]interface{}{
 		"pipeline_id": pipelineID,
-		"stage":        stage,
-		"input":        input,
+		"stage":       stage,
+		"input":       input,
 	}
 
 	return a.doRequest("POST", "/api/pipeline/input", reqBody, nil)
@@ -153,6 +153,21 @@ func (a *App) ResumePipeline(id string) error {
 	log.Printf("[App] ResumePipeline: id=%s\n", id)
 
 	return a.doRequest("POST", "/api/pipeline/resume/"+id, nil, nil)
+}
+
+// ReplayPipeline 从指定阶段重放下游
+func (a *App) ReplayPipeline(pipelineID, stage, input string) (*Pipeline, error) {
+	reqBody := map[string]interface{}{
+		"pipeline_id": pipelineID,
+		"stage":       stage,
+		"input":       input,
+	}
+	var result Pipeline
+	if err := a.doRequest("POST", "/api/pipeline/replay", reqBody, &result); err != nil {
+		return nil, fmt.Errorf("重放流水线失败: %w", err)
+	}
+	a.WatchPipeline(result.ID)
+	return &result, nil
 }
 
 // ListPipelines 列出流水线
@@ -323,6 +338,55 @@ func (a *App) Chat(message string) (string, error) {
 	return result.Reply, nil
 }
 
+// ListSkills 返回 stage skill 和 pattern skill
+func (a *App) ListSkills() (map[string]interface{}, error) {
+	var result map[string]interface{}
+	err := a.doRequest("GET", "/api/skills", nil, &result)
+	return result, err
+}
+
+// GetMetricsSummary 获取监控摘要
+func (a *App) GetMetricsSummary() (map[string]interface{}, error) {
+	var result map[string]interface{}
+	err := a.doRequest("GET", "/api/metrics/summary", nil, &result)
+	return result, err
+}
+
+// ListMetrics 获取所有流水线监控记录
+func (a *App) ListMetrics() ([]map[string]interface{}, error) {
+	var result []map[string]interface{}
+	err := a.doRequest("GET", "/api/metrics", nil, &result)
+	return result, err
+}
+
+// GetPipelineMetrics 获取单条流水线监控记录
+func (a *App) GetPipelineMetrics(id string) (map[string]interface{}, error) {
+	var result map[string]interface{}
+	err := a.doRequest("GET", "/api/metrics/"+id, nil, &result)
+	return result, err
+}
+
+// GetKnowledgeRecall 获取知识召回命中
+func (a *App) GetKnowledgeRecall(id string) ([]map[string]interface{}, error) {
+	var result []map[string]interface{}
+	err := a.doRequest("GET", "/api/knowledge/recall/"+id, nil, &result)
+	return result, err
+}
+
+// GetCrossStackFacts 获取通用跨栈事实
+func (a *App) GetCrossStackFacts(id string) (map[string]interface{}, error) {
+	var result map[string]interface{}
+	err := a.doRequest("GET", "/api/crossstack/facts/"+id, nil, &result)
+	return result, err
+}
+
+// GetRunReport 获取运行报告
+func (a *App) GetRunReport(id string) (map[string]interface{}, error) {
+	var result map[string]interface{}
+	err := a.doRequest("GET", "/api/reports/"+id, nil, &result)
+	return result, err
+}
+
 // ==================== 辅助方法 ====================
 
 // doRequest 执行 HTTP 请求到 backend
@@ -440,6 +504,13 @@ func (a *App) StopWatchingPipeline(pipelineID string) {
 
 // consumeSSE 连接后端 SSE 端点，将事件转发给 Wails 前端
 func (a *App) consumeSSE(ctx context.Context, pipelineID string) {
+	// Panic recovery — prevent goroutine crash from taking down the entire app.
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[SSE] Recovered from panic in consumeSSE (pipeline=%s): %v", pipelineID, r)
+		}
+	}()
+
 	url := a.backendURL + "/api/pipeline/stream/" + pipelineID
 	log.Printf("[SSE] Connecting: %s", url)
 
@@ -485,11 +556,21 @@ func (a *App) consumeSSE(ctx context.Context, pipelineID string) {
 		// 解析事件并转发给 Wails 前端
 		var event map[string]interface{}
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
+			log.Printf("[SSE] JSON parse error: %v", err)
 			continue
 		}
 
-		// 通过 Wails 事件系统转发到前端
-		runtime.EventsEmit(a.ctx, "pipeline-event", event)
+		// Check if this is a terminal event — stop SSE after pipeline ends.
+		if eventType, ok := event["type"].(string); ok {
+			if eventType == "pipeline_complete" || eventType == "pipeline_failed" || eventType == "pipeline_aborted" {
+				a.safeEventsEmit(event)
+				log.Printf("[SSE] Pipeline terminal event (%s), stopping watcher", eventType)
+				go a.StopWatchingPipeline(pipelineID)
+				return
+			}
+		}
+
+		a.safeEventsEmit(event)
 	}
 
 	if err := scanner.Err(); err != nil && ctx.Err() == nil {
@@ -497,6 +578,16 @@ func (a *App) consumeSSE(ctx context.Context, pipelineID string) {
 	}
 
 	log.Printf("[SSE] Disconnected: pipeline=%s", pipelineID)
+}
+
+// safeEventsEmit wraps runtime.EventsEmit with panic recovery to prevent app crashes.
+func (a *App) safeEventsEmit(event map[string]interface{}) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[SSE] Recovered from panic in EventsEmit: %v", r)
+		}
+	}()
+	runtime.EventsEmit(a.ctx, "pipeline-event", event)
 }
 
 // emitCatchup 获取当前 pipeline 状态，将已有的阶段输出作为 catchup 事件发给前端。
@@ -511,12 +602,13 @@ func (a *App) emitCatchup(pipelineID string) {
 	// 发送一个 catchup 事件，包含当前完整状态
 	// 前端会用这个事件同步 pipeline 的最新状态
 	catchup := map[string]interface{}{
-		"type":        "catchup",
-		"pipeline_id": pipelineID,
-		"status":      pipeline.Status,
-		"stage":       pipeline.CurrentStage,
-		"error":       pipeline.Error,
-		"workspace_id": pipeline.WorkspaceID,
+		"type":          "catchup",
+		"pipeline_id":   pipelineID,
+		"status":        pipeline.Status,
+		"stage":         pipeline.CurrentStage,
+		"error":         pipeline.Error,
+		"workspace_id":  pipeline.WorkspaceID,
+		"active_stages": pipeline.ActiveStages,
 	}
 
 	// 把已有的 stage_outputs 也发过去
@@ -528,7 +620,7 @@ func (a *App) emitCatchup(pipelineID string) {
 		catchup["stage_outputs"] = outputs
 	}
 
-	runtime.EventsEmit(a.ctx, "pipeline-event", catchup)
+	a.safeEventsEmit(catchup)
 	log.Printf("[SSE] Catchup sent: pipeline=%s status=%s stage=%s outputs=%d",
 		pipelineID, pipeline.Status, pipeline.CurrentStage, len(pipeline.StageOutputs))
 }
@@ -537,18 +629,18 @@ func (a *App) emitCatchup(pipelineID string) {
 
 // Pipeline 流水线
 type Pipeline struct {
-	ID            string                 `json:"id"`
-	Status        string                 `json:"status"`
-	CurrentStage  string                 `json:"current_stage"`
-	Input         string                 `json:"input"`
-	HumanInputs   map[string]string      `json:"human_inputs,omitempty"`
-	StageOutputs  map[string]StageOutput `json:"stage_outputs"`
-	WorkspaceID   string                 `json:"workspace_id,omitempty"`
-	CreatedAt     string                 `json:"created_at"`
-	UpdatedAt     string                 `json:"updated_at"`
-	ActiveStages  []string               `json:"active_stages,omitempty"`
-	CompletedAt   string                 `json:"completed_at,omitempty"`
-	Error         string                 `json:"error,omitempty"`
+	ID           string                 `json:"id"`
+	Status       string                 `json:"status"`
+	CurrentStage string                 `json:"current_stage"`
+	Input        string                 `json:"input"`
+	HumanInputs  map[string]string      `json:"human_inputs,omitempty"`
+	StageOutputs map[string]StageOutput `json:"stage_outputs"`
+	WorkspaceID  string                 `json:"workspace_id,omitempty"`
+	CreatedAt    string                 `json:"created_at"`
+	UpdatedAt    string                 `json:"updated_at"`
+	ActiveStages []string               `json:"active_stages,omitempty"`
+	CompletedAt  string                 `json:"completed_at,omitempty"`
+	Error        string                 `json:"error,omitempty"`
 }
 
 // StageOutput 阶段输出

@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/super-individual/backend/internal/eino"
 	"github.com/super-individual/backend/internal/workspace"
 )
 
@@ -95,26 +96,27 @@ func ExtractStringSlice(data map[string]interface{}, key string) []string {
 
 // ExtractSubTaskMaps extracts sub-tasks from stage data as []map[string]interface{}.
 func ExtractSubTaskMaps(data map[string]interface{}) []map[string]interface{} {
-	raw := ExtractStringSlice(data, "sub_tasks")
-	if raw == nil {
-		// Try extracting as []interface{} directly
-		v, ok := data["sub_tasks"]
-		if !ok {
-			return nil
-		}
-		items, ok := v.([]interface{})
-		if !ok {
-			return nil
-		}
-		var result []map[string]interface{}
+	if data == nil {
+		return nil
+	}
+	raw, ok := data["sub_tasks"]
+	if !ok {
+		return nil
+	}
+	switch items := raw.(type) {
+	case []map[string]interface{}:
+		return items
+	case []interface{}:
+		result := make([]map[string]interface{}, 0, len(items))
 		for _, item := range items {
 			if m, ok := item.(map[string]interface{}); ok {
 				result = append(result, m)
 			}
 		}
 		return result
+	default:
+		return nil
 	}
-	return nil
 }
 
 // FileExtensionForMarkdown maps file extensions to markdown language identifiers.
@@ -155,10 +157,23 @@ func FileExtensionForMarkdown(path string) string {
 // when earlier pipeline stages have been compacted to save context space.
 // This ensures downstream stages can still see the summarized history.
 func InjectCompactionContext(systemPrompt string, stageData map[string]interface{}) string {
+	var sections []string
 	if compactionCtx, ok := stageData["_compaction_context"].(string); ok && strings.TrimSpace(compactionCtx) != "" {
-		return systemPrompt + "\n\n## Previous Pipeline Context (Summarized)\n" + compactionCtx
+		sections = append(sections, "## Previous Pipeline Context (Summarized)\n"+compactionCtx)
 	}
-	return systemPrompt
+	if patternCtx := ExtractString(stageData, "_pattern_skill_context"); strings.TrimSpace(patternCtx) != "" {
+		sections = append(sections, "## Matched Requirement Pattern Skills\n"+patternCtx)
+	}
+	if knowledgeCtx := ExtractString(stageData, "_knowledge_recall_context"); strings.TrimSpace(knowledgeCtx) != "" {
+		sections = append(sections, knowledgeCtx)
+	}
+	if crossCtx := ExtractString(stageData, "_crossstack_facts_context"); strings.TrimSpace(crossCtx) != "" {
+		sections = append(sections, crossCtx)
+	}
+	if len(sections) == 0 {
+		return systemPrompt
+	}
+	return systemPrompt + "\n\n" + strings.Join(sections, "\n\n")
 }
 
 // TruncateString truncates s to at most maxLen bytes, appending "..." if
@@ -330,4 +345,27 @@ func ParseJSONRobust(raw string, target interface{}) error {
 	// Attempt 2: repair common LLM mistakes
 	repaired := RepairJSON(jsonStr)
 	return json.Unmarshal([]byte(repaired), target)
+}
+
+// BeginModelMetrics clears the stage-local model counters.
+func BeginModelMetrics(model *eino.GLMChatModel) {
+	if model != nil {
+		model.ResetMetrics()
+	}
+}
+
+// AttachModelMetrics stores model usage in stage data for observability APIs.
+func AttachModelMetrics(data map[string]interface{}, model *eino.GLMChatModel) map[string]interface{} {
+	if data == nil {
+		data = make(map[string]interface{})
+	}
+	if model == nil {
+		return data
+	}
+	metrics := model.MetricsSnapshot()
+	data["_tokens"] = metrics.Tokens
+	data["_duration_ms"] = metrics.DurationMS
+	data["_cost"] = metrics.Cost
+	data["_model_calls"] = metrics.Calls
+	return data
 }

@@ -1,0 +1,9 @@
+./basic.go
+./collaboration.go
+./errors.go
+./git.go
+./github.go
+./safety.go
+./types.go
+./git_test.go
+./github_test.go

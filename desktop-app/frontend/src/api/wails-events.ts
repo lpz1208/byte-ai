@@ -12,6 +12,7 @@ export type PipelineEventType =
   | 'stage_paused'
   | 'pipeline_complete'
   | 'pipeline_failed'
+  | 'pipeline_aborted'
   | 'catchup'
 
 // 事件数据结构

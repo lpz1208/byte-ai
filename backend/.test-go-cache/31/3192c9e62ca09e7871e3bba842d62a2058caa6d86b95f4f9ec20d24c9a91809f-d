@@ -1,0 +1,12 @@
+./edit.go
+./filelock.go
+./glob.go
+./grep.go
+./lsp.go
+./read.go
+./registry.go
+./repoverview.go
+./shell.go
+./tracker.go
+./write.go
+./edit_test.go

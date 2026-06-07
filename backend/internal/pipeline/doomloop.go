@@ -1,6 +1,10 @@
 package pipeline
 
-import "sync"
+import (
+	"fmt"
+	"log"
+	"sync"
+)
 
 // DoomLoopDetector detects when the LLM falls into a repetitive loop,
 // calling the same tool with the same parameters multiple times.
@@ -11,6 +15,7 @@ type DoomLoopDetector struct {
 	history    []ToolInvocation
 	windowSize int // how many recent invocations to examine
 	threshold  int // how many identical calls within the window trigger detection
+	stepCount  int // total steps taken
 }
 
 // ToolInvocation records a single tool call for doom loop analysis.
@@ -36,17 +41,20 @@ func (d *DoomLoopDetector) Record(toolName, params string) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.stepCount++
 	d.history = append(d.history, ToolInvocation{ToolName: toolName, Params: params})
 	// Trim to prevent unbounded growth
 	if len(d.history) > d.windowSize*2 {
 		d.history = d.history[len(d.history)-d.windowSize:]
 	}
+	log.Printf("[DoomLoop] step=%d tool=%s params_len=%d", d.stepCount, toolName, len(params))
 }
 
 // IsDoomLoop returns true if the recent invocations indicate the LLM
-// is stuck in a repetitive loop. It checks whether the most recent
-// invocation appears at least threshold times within the last windowSize
-// invocations.
+// is stuck in a repetitive loop. It checks two patterns:
+//  1. Exact match: the same tool + same params appears >= threshold times
+//  2. Broad match: the same tool name appears >= threshold+2 times in the window
+//     (even with different params, repeating a tool 5+ times is suspicious)
 func (d *DoomLoopDetector) IsDoomLoop() bool {
 	if d == nil {
 		return false
@@ -66,15 +74,33 @@ func (d *DoomLoopDetector) IsDoomLoop() bool {
 	}
 	window := d.history[start:]
 
-	// Check the most recent invocation against the window
+	// Check 1: exact match (same tool + same params)
 	latest := d.history[n-1]
-	count := 0
+	exactCount := 0
 	for _, inv := range window {
 		if inv.ToolName == latest.ToolName && inv.Params == latest.Params {
-			count++
+			exactCount++
 		}
 	}
-	return count >= d.threshold
+	if exactCount >= d.threshold {
+		log.Printf("[DoomLoop] 检测到精确循环: tool=%s 出现 %d/%d 次", latest.ToolName, exactCount, d.windowSize)
+		return true
+	}
+
+	// Check 2: broad match (same tool name, any params, appears >= threshold+2 times)
+	toolCount := 0
+	for _, inv := range window {
+		if inv.ToolName == latest.ToolName {
+			toolCount++
+		}
+	}
+	broadThreshold := d.threshold + 2
+	if toolCount >= broadThreshold {
+		log.Printf("[DoomLoop] 检测到宽泛循环: tool=%s 出现 %d/%d 次 (不同参数)", latest.ToolName, toolCount, d.windowSize)
+		return true
+	}
+
+	return false
 }
 
 // DoomLoopMessage returns a human-readable description of the detected loop,
@@ -91,7 +117,17 @@ func (d *DoomLoopDetector) DoomLoopMessage() string {
 		return ""
 	}
 	latest := d.history[len(d.history)-1]
-	return "Doom loop detected: you have called " + latest.ToolName +
-		" with the same parameters " + string(rune('0'+d.threshold)) +
-		"+ times. Try a fundamentally different approach."
+	return fmt.Sprintf("Doom loop detected: you have called %s repeatedly (%d steps taken so far). "+
+		"STOP calling tools and produce your final text summary now. "+
+		"Do not call any more tools.", latest.ToolName, d.stepCount)
+}
+
+// StepCount returns the total number of tool calls recorded.
+func (d *DoomLoopDetector) StepCount() int {
+	if d == nil {
+		return 0
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.stepCount
 }

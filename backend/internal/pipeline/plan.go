@@ -43,7 +43,8 @@ func (s *PlanStage) HumanIntervention() *InterventionPoint {
 
 // Process executes the planning stage.
 func (s *PlanStage) Process(ctx context.Context, input *StageInput) (*StageOutput, error) {
-	log.Printf("[Plan] ====== 技术规划阶段开始 ======")
+	log.Printf("[Plan] ====== plan stage start ======")
+	BeginModelMetrics(s.einoModel)
 
 	select {
 	case <-ctx.Done():
@@ -56,9 +57,9 @@ func (s *PlanStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 	designDesc := ExtractString(input.StageData, "description")
 	edgeCases := ExtractStringSlice(input.StageData, "edge_cases")
 
-	log.Printf("[Plan] 需求: %s", TruncateString(requirement, s.cfg.Context.LogPreviewMax))
-	log.Printf("[Plan] 设计描述: %s", TruncateString(designDesc, s.cfg.Context.LogPreviewMax))
-	log.Printf("[Plan] 边界情况: %d 项", len(edgeCases))
+	log.Printf("[Plan] requirement: %s", TruncateString(requirement, s.cfg.Context.LogPreviewMax))
+	log.Printf("[Plan] design description: %s", TruncateString(designDesc, s.cfg.Context.LogPreviewMax))
+	log.Printf("[Plan] edge cases: %d", len(edgeCases))
 
 	fileTree := ""
 	if s.ws != nil {
@@ -69,27 +70,36 @@ func (s *PlanStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 
 	systemPrompt, prompt, err := s.renderPrompts(requirement, designDesc, edgeCases, fileTree, input)
 	if err != nil {
-		log.Printf("[Plan] 渲染提示词失败: %v", err)
+		log.Printf("[Plan] render prompts failed: %v", err)
 		return nil, fmt.Errorf("plan: render prompts: %w", err)
 	}
 
 	systemPrompt = InjectCompactionContext(systemPrompt, input.StageData)
 
-	log.Printf("[Plan] 提示词准备完成: system_len=%d, user_len=%d", len(systemPrompt), len(prompt))
-	log.Printf("[Plan] ====== 开始调用 LLM ======")
+	log.Printf("[Plan] prompts ready: system_len=%d, user_len=%d", len(systemPrompt), len(prompt))
+	log.Printf("[Plan] ====== calling LLM ======")
 
 	resp, err := s.einoModel.Chat(ctx, systemPrompt, prompt)
 	if err != nil {
-		log.Printf("[Plan] LLM 调用失败: %v", err)
+		log.Printf("[Plan] LLM call failed: %v", err)
 		return nil, fmt.Errorf("plan: LLM call failed: %w", err)
 	}
 
-	log.Printf("[Plan] LLM 响应收到: len=%d", len(resp))
+	log.Printf("[Plan] LLM response received: len=%d", len(resp))
 
-	data := s.parsePlanOutput(resp)
+	data, err := s.parsePlanOutput(resp)
+	if err != nil {
+		log.Printf("[Plan] parse response failed, falling back to a minimal plan: %v", err)
+		data = s.fallbackPlanData(input, resp, nil)
+	}
+	data = s.ensureConcretePlan(data, input, resp)
+	data = AttachModelMetrics(data, s.einoModel)
 	subTasks := ExtractSubTaskMaps(data)
+	if len(subTasks) == 0 {
+		return nil, fmt.Errorf("plan: no sub_tasks produced; refusing to continue without a concrete implementation plan")
+	}
 
-	log.Printf("[Plan] ====== 技术规划阶段完成: %d 子任务 ======", len(subTasks))
+	log.Printf("[Plan] ====== plan stage complete: %d sub-tasks ======", len(subTasks))
 
 	return &StageOutput{
 		Result:              fmt.Sprintf("Technical plan with %d sub-tasks generated", len(subTasks)),
@@ -131,7 +141,14 @@ func (s *PlanStage) buildSystemPrompt(fileTree string) string {
 	sb.WriteString("- api_endpoints: array of objects with {method, path, description, request_body, response}\n")
 	sb.WriteString("- frontend_components: array of objects with {component, file_path, description}\n")
 	sb.WriteString("- sub_tasks: array of objects with {id, title, file_paths: [string], difficulty: \"easy\"|\"medium\"|\"hard\", description}\n")
-	sb.WriteString("- dependencies: array of strings — external packages needed\n\n")
+	sb.WriteString("\n## sub_tasks Quality Rules\n")
+	sb.WriteString("Each sub_task MUST be small, concrete, and actionable:\n")
+	sb.WriteString("- id: use string format like T1, T2, T3 (NOT numbers)\n")
+	sb.WriteString("- file_paths: list ONLY real files that need to be created or modified (1-3 files per task)\n")
+	sb.WriteString("- description: specific enough that a developer knows exactly what to change in each file\n")
+	sb.WriteString("- Split work into 3-7 sub_tasks. Avoid vague tasks like implement the feature.\n")
+	sb.WriteString("- Prefer small targeted changes over large rewrites.\n\n")
+	sb.WriteString("- dependencies: array of strings - external packages needed\n\n")
 	if fileTree != "" {
 		sb.WriteString("## Project Structure\n```\n")
 		sb.WriteString(TruncateString(fileTree, s.cfg.Context.FileTreeMax))
@@ -158,25 +175,24 @@ func (s *PlanStage) buildPrompt(requirement, design string, edgeCases []string) 
 	return sb.String()
 }
 
-func (s *PlanStage) parsePlanOutput(raw string) map[string]interface{} {
+func (s *PlanStage) parsePlanOutput(raw string) (map[string]interface{}, error) {
 	jsonStr := ExtractJSON(raw)
 
 	var parsed struct {
-		DataModel         []interface{} `json:"data_model"`
-		APIEndpoints      []interface{} `json:"api_endpoints"`
+		DataModel          []interface{} `json:"data_model"`
+		APIEndpoints       []interface{} `json:"api_endpoints"`
 		FrontendComponents []interface{} `json:"frontend_components"`
-		SubTasks          []struct {
-			ID          string   `json:"id"`
-			Title       string   `json:"title"`
-			FilePaths   []string `json:"file_paths"`
-			Difficulty  string   `json:"difficulty"`
-			Description string   `json:"description"`
+		SubTasks           []struct {
+			ID          interface{} `json:"id"`
+			Title       string      `json:"title"`
+			FilePaths   []string    `json:"file_paths"`
+			Difficulty  string      `json:"difficulty"`
+			Description string      `json:"description"`
 		} `json:"sub_tasks"`
 		Dependencies []string `json:"dependencies"`
 	}
 
 	if err := json.Unmarshal([]byte(jsonStr), &parsed); err != nil {
-		// Fallback
 		return map[string]interface{}{
 			"raw_plan":            raw,
 			"data_model":          []interface{}{},
@@ -184,7 +200,7 @@ func (s *PlanStage) parsePlanOutput(raw string) map[string]interface{} {
 			"frontend_components": []interface{}{},
 			"sub_tasks":           []interface{}{},
 			"dependencies":        []string{},
-		}
+		}, err
 	}
 
 	// Ensure non-nil slices
@@ -209,7 +225,7 @@ func (s *PlanStage) parsePlanOutput(raw string) map[string]interface{} {
 			st.FilePaths = []string{}
 		}
 		subTasks = append(subTasks, map[string]interface{}{
-			"id":          st.ID,
+			"id":          normalizeTaskID(st.ID),
 			"title":       st.Title,
 			"file_paths":  st.FilePaths,
 			"difficulty":  st.Difficulty,
@@ -225,6 +241,80 @@ func (s *PlanStage) parsePlanOutput(raw string) map[string]interface{} {
 		"sub_tasks":           subTasks,
 		"dependencies":        parsed.Dependencies,
 		"file_paths":          uniqueStrings(allFilePaths),
+	}, nil
+}
+
+func (s *PlanStage) ensureConcretePlan(data map[string]interface{}, input *StageInput, raw string) map[string]interface{} {
+	if len(ExtractSubTaskMaps(data)) > 0 {
+		return data
+	}
+	log.Printf("[Plan] no sub_tasks produced, falling back to a minimal plan")
+	return s.fallbackPlanData(input, raw, data)
+}
+
+func (s *PlanStage) fallbackPlanData(input *StageInput, raw string, existing map[string]interface{}) map[string]interface{} {
+	data := make(map[string]interface{})
+	for k, v := range existing {
+		data[k] = v
+	}
+	if _, ok := data["data_model"]; !ok {
+		data["data_model"] = []interface{}{}
+	}
+	if _, ok := data["api_endpoints"]; !ok {
+		data["api_endpoints"] = []interface{}{}
+	}
+	if _, ok := data["frontend_components"]; !ok {
+		data["frontend_components"] = []interface{}{}
+	}
+	if _, ok := data["dependencies"]; !ok {
+		data["dependencies"] = []string{}
+	}
+
+	requirement := ExtractString(input.StageData, "user_story")
+	if strings.TrimSpace(requirement) == "" {
+		requirement = input.UserInput
+	}
+	if strings.TrimSpace(requirement) == "" {
+		requirement = "Implement the requested change"
+	}
+	description := ExtractString(input.StageData, "description")
+	if strings.TrimSpace(description) == "" {
+		description = requirement
+	}
+
+	filePaths := ExtractStringSlice(input.StageData, "file_paths")
+	data["sub_tasks"] = []interface{}{
+		map[string]interface{}{
+			"id":          "1",
+			"title":       TruncateString(requirement, 80),
+			"file_paths":  filePaths,
+			"difficulty":  "medium",
+			"description": description,
+		},
+	}
+	data["file_paths"] = uniqueStrings(filePaths)
+	data["raw_plan"] = raw
+	data["fallback_plan"] = true
+	return data
+}
+
+func normalizeTaskID(id interface{}) string {
+	switch v := id.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case float64:
+		return fmt.Sprintf("%.0f", v)
+	case int:
+		return fmt.Sprintf("%d", v)
+	case int64:
+		return fmt.Sprintf("%d", v)
+	case json.Number:
+		return v.String()
+	default:
+		if v == nil {
+			return ""
+		}
+		return strings.TrimSpace(fmt.Sprintf("%v", v))
 	}
 }
 

@@ -12,6 +12,11 @@ const router = createRouter({
       path: '/pipeline/:id',
       name: 'pipeline-detail',
       component: () => import('@/views/PipelineDetailView.vue')
+    },
+    {
+      path: '/monitor',
+      name: 'monitor',
+      component: () => import('@/views/MonitoringView.vue')
     }
   ]
 })

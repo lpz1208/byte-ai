@@ -1,0 +1,9 @@
+# test log
+getenv GOTMPDIR
+stat C:\Users\lpz\AppData\Local\Temp\TestLoadPatternSkillsAndMatch3876417065\001\patterns
+stat C:\Users\lpz\AppData\Local\Temp\TestLoadPatternSkillsAndMatch3876417065\001
+open C:\Users\lpz\AppData\Local\Temp\TestLoadPatternSkillsAndMatch3876417065\001\patterns\add-field.yaml
+open C:\Users\lpz\AppData\Local\Temp\TestLoadPatternSkillsAndMatch3876417065\001
+open C:\Users\lpz\AppData\Local\Temp\TestLoadPatternSkillsAndMatch3876417065\001\patterns
+open C:\Users\lpz\AppData\Local\Temp\TestLoadPatternSkillsAndMatch3876417065\001\patterns\add-field.yaml
+open C:\Users\lpz\AppData\Local\Temp

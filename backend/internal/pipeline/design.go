@@ -47,7 +47,8 @@ func (s *DesignStage) HumanIntervention() *InterventionPoint {
 
 // Process executes the design stage.
 func (s *DesignStage) Process(ctx context.Context, input *StageInput) (*StageOutput, error) {
-	log.Printf("[Design] ====== 产品设计阶段开始 ======")
+	log.Printf("[Design] ====== design stage start ======")
+	BeginModelMetrics(s.einoModel)
 
 	select {
 	case <-ctx.Done():
@@ -63,8 +64,8 @@ func (s *DesignStage) Process(ctx context.Context, input *StageInput) (*StageOut
 	acceptanceCriteria := ExtractStringSlice(input.StageData, "acceptance_criteria")
 	affectedAreas := ExtractStringSlice(input.StageData, "affected_areas")
 
-	log.Printf("[Design] 需求: %s", TruncateString(requirement, s.cfg.Context.LogPreviewMax))
-	log.Printf("[Design] 验收标准: %d 项, 涉及区域: %v", len(acceptanceCriteria), affectedAreas)
+	log.Printf("[Design] requirement: %s", TruncateString(requirement, s.cfg.Context.LogPreviewMax))
+	log.Printf("[Design] acceptance_criteria=%d, affected_areas=%v", len(acceptanceCriteria), affectedAreas)
 
 	// Build workspace context
 	fileTree := ""
@@ -76,27 +77,31 @@ func (s *DesignStage) Process(ctx context.Context, input *StageInput) (*StageOut
 
 	systemPrompt, prompt, err := s.renderPrompts(requirement, acceptanceCriteria, affectedAreas, fileTree, input)
 	if err != nil {
-		log.Printf("[Design] 渲染提示词失败: %v", err)
+		log.Printf("[Design] prompt render failed: %v", err)
 		return nil, fmt.Errorf("design: render prompts: %w", err)
 	}
 
 	systemPrompt = InjectCompactionContext(systemPrompt, input.StageData)
 
-	log.Printf("[Design] 提示词准备完成: system_len=%d, user_len=%d", len(systemPrompt), len(prompt))
-	log.Printf("[Design] ====== 开始调用 LLM ======")
+	log.Printf("[Design] prompts ready: system_len=%d, user_len=%d", len(systemPrompt), len(prompt))
+	log.Printf("[Design] ====== calling LLM ======")
 
 	resp, err := s.einoModel.Chat(ctx, systemPrompt, prompt)
 	if err != nil {
-		log.Printf("[Design] LLM 调用失败: %v", err)
+		log.Printf("[Design] LLM call failed: %v", err)
 		return nil, fmt.Errorf("design: LLM call failed: %w", err)
 	}
 
-	log.Printf("[Design] LLM 响应收到: len=%d", len(resp))
+	log.Printf("[Design] LLM response received: len=%d", len(resp))
 
 	data := s.parseDesignOutput(resp)
 
+	// Keep design descriptive only. File generation belongs to locate/generate
+	// after concrete target paths are known and can be reviewed.
+
 	desc, _ := data["description"].(string)
-	log.Printf("[Design] ====== 产品设计阶段完成: %s ======", TruncateString(desc, s.cfg.Context.LogPreviewMax))
+	data = AttachModelMetrics(data, s.einoModel)
+	log.Printf("[Design] ====== design stage complete: %s ======", TruncateString(desc, s.cfg.Context.LogPreviewMax))
 
 	return &StageOutput{
 		Result:              desc,
@@ -134,12 +139,12 @@ func (s *DesignStage) buildSystemPrompt(fileTree string) string {
 	sb.WriteString("You are a senior product designer. Given a clarified requirement, produce a detailed product design blueprint.\n\n")
 	sb.WriteString("## Output Format\n")
 	sb.WriteString("Return a JSON object inside ```json``` with these fields:\n")
-	sb.WriteString("- description: string — feature description (2-3 sentences)\n")
-	sb.WriteString("- ux_flow: array of strings — ordered user experience steps\n")
+	sb.WriteString("- description: string - feature description (2-3 sentences)\n")
+	sb.WriteString("- ux_flow: array of strings - ordered user experience steps\n")
 	sb.WriteString("- ui_components: array of objects with {name, description, interactions}\n")
-	sb.WriteString("- acceptance_criteria: array of strings — refined from input\n")
-	sb.WriteString("- edge_cases: array of strings — error scenarios and edge cases\n")
-	sb.WriteString("- data_requirements: array of strings — data needed for the feature\n\n")
+	sb.WriteString("- acceptance_criteria: array of strings - refined from input\n")
+	sb.WriteString("- edge_cases: array of strings - error scenarios and edge cases\n")
+	sb.WriteString("- data_requirements: array of strings - data needed for the feature\n\n")
 	if fileTree != "" {
 		sb.WriteString("## Project Structure\n```\n")
 		sb.WriteString(TruncateString(fileTree, s.cfg.Context.FileTreeMax))
