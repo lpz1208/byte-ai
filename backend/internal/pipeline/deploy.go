@@ -13,6 +13,12 @@ import (
 	"github.com/super-individual/backend/internal/workspace"
 )
 
+func init() {
+	RegisterStage("deploy", func(deps StageDeps) Stage {
+		return NewDeployStage(deps.LLM, deps.WS, deps.Cfg)
+	})
+}
+
 // DeployStage prepares the changes for deployment: stages files in git,
 // generates a commit message, creates a stash as rollback point, and
 // requests human approval.

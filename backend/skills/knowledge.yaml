@@ -1,0 +1,8 @@
+name: knowledge
+label: 知识沉淀
+description: 从已完成的 pipeline 中提取知识并存储到知识库
+type: knowledge
+
+stage:
+  order: 110
+  phase: delivery

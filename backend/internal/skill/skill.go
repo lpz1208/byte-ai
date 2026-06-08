@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"text/template"
@@ -53,6 +54,13 @@ var templateFuncs = template.FuncMap{
 	},
 }
 
+// StageMetaConfig holds stage ordering and filtering metadata from YAML.
+type StageMetaConfig struct {
+	Order        int      `yaml:"order"`
+	Phase        string   `yaml:"phase"`
+	Complexities []string `yaml:"complexities"` // empty = all complexities
+}
+
 // Skill defines the behavior of a pipeline stage via declarative YAML.
 type Skill struct {
 	Name         string        `yaml:"name"`
@@ -65,10 +73,17 @@ type Skill struct {
 	OutputSchema *OutputSchema `yaml:"output_schema"`
 	Intervention *Intervention `yaml:"intervention"`
 
+	// Stage metadata for ordering and complexity filtering.
+	StageMeta *StageMetaConfig `yaml:"stage"`
+
+	// AgentPrompt is an optional additional prompt for agent/tool-calling mode.
+	AgentPrompt string `yaml:"agent_prompt"`
+
 	// Compiled templates (not from YAML).
 	systemTpl *template.Template
 	userTpl   *template.Template
 	resumeTpl *template.Template
+	agentTpl  *template.Template
 }
 
 // OutputSchema describes the expected JSON output from the LLM.
@@ -229,6 +244,13 @@ func (r *Registry) loadFile(path string) error {
 		}
 	}
 
+	if s.AgentPrompt != "" {
+		s.agentTpl, err = template.New(s.Name + "_agent").Funcs(templateFuncs).Parse(s.AgentPrompt)
+		if err != nil {
+			return fmt.Errorf("parse agent_prompt template: %w", err)
+		}
+	}
+
 	r.mu.Lock()
 	r.skills[s.Name] = &s
 	r.mu.Unlock()
@@ -292,6 +314,76 @@ func (r *Registry) MatchPatterns(text, complexity string) []*PatternSkill {
 	return out
 }
 
+// OrderedStageNames returns stage names sorted by their StageMeta.Order field.
+// Only skills with a StageMeta are included.
+func (r *Registry) OrderedStageNames() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	type ordered struct {
+		name  string
+		order int
+	}
+	var items []ordered
+	for _, s := range r.skills {
+		if s.StageMeta != nil {
+			items = append(items, ordered{name: s.Name, order: s.StageMeta.Order})
+		}
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].order != items[j].order {
+			return items[i].order < items[j].order
+		}
+		return items[i].name < items[j].name
+	})
+	names := make([]string, len(items))
+	for i, it := range items {
+		names[i] = it.name
+	}
+	return names
+}
+
+// StageNamesForComplexity returns ordered stage names filtered by complexity.
+// Skills with an empty Complexities list are included for all complexity levels.
+func (r *Registry) StageNamesForComplexity(complexity string) []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	lowerComplex := strings.ToLower(complexity)
+
+	type ordered struct {
+		name  string
+		order int
+	}
+	var items []ordered
+	for _, s := range r.skills {
+		if s.StageMeta == nil {
+			continue
+		}
+		if len(s.StageMeta.Complexities) == 0 {
+			items = append(items, ordered{name: s.Name, order: s.StageMeta.Order})
+			continue
+		}
+		for _, c := range s.StageMeta.Complexities {
+			if strings.EqualFold(c, lowerComplex) {
+				items = append(items, ordered{name: s.Name, order: s.StageMeta.Order})
+				break
+			}
+		}
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].order != items[j].order {
+			return items[i].order < items[j].order
+		}
+		return items[i].name < items[j].name
+	})
+	names := make([]string, len(items))
+	for i, it := range items {
+		names[i] = it.name
+	}
+	return names
+}
+
 // PatternContext renders matched patterns into compact prompt context.
 func PatternContext(patterns []*PatternSkill) string {
 	if len(patterns) == 0 {
@@ -332,6 +424,14 @@ func (s *Skill) RenderResumePrompt(data map[string]any) (string, error) {
 		return "", nil
 	}
 	return renderTemplate(s.resumeTpl, data)
+}
+
+// RenderAgentPrompt renders the agent prompt template with data.
+func (s *Skill) RenderAgentPrompt(data map[string]any) (string, error) {
+	if s.agentTpl == nil {
+		return "", nil
+	}
+	return renderTemplate(s.agentTpl, data)
 }
 
 func renderTemplate(tpl *template.Template, data map[string]any) (string, error) {

@@ -3,6 +3,10 @@ label: 需求澄清
 description: 分析用户需求，输出结构化的用户故事和验收标准
 type: clarify
 
+stage:
+  order: 20
+  phase: analysis
+
 system_prompt: |
   你是一位资深的需求分析师。根据用户的自然语言描述，输出结构化的需求分析 JSON。
 

@@ -3,6 +3,10 @@ label: 实现规划
 description: 根据设计方案，创建详细的技术实现计划
 type: plan
 
+stage:
+  order: 40
+  phase: planning
+
 system_prompt: |
   You are a senior software architect. Create a detailed technical implementation plan.
 

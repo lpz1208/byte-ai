@@ -78,6 +78,11 @@ func New(root string) (*Workspace, error) {
 	if err != nil {
 		return nil, fmt.Errorf("workspace: resolve path: %w", err)
 	}
+	// Resolve symlinks so all subsequent path comparisons use a single
+	// canonical form (e.g. /private/tmp instead of /tmp on macOS).
+	if resolved, rErr := filepath.EvalSymlinks(abs); rErr == nil {
+		abs = resolved
+	}
 	info, err := os.Stat(abs)
 	if err != nil {
 		return nil, fmt.Errorf("workspace: stat %s: %w", abs, err)

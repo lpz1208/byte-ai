@@ -22,6 +22,8 @@ export function GetKnowledgeRecall(arg1:string):Promise<Array<Record<string, any
 
 export function GetMetricsSummary():Promise<Record<string, any>>;
 
+export function GetPipelineDiffs(arg1:string):Promise<Record<string, any>>;
+
 export function GetPipelineMetrics(arg1:string):Promise<Record<string, any>>;
 
 export function GetPipelineStatus(arg1:string):Promise<main.Pipeline>;

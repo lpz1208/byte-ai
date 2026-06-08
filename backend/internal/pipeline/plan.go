@@ -14,6 +14,12 @@ import (
 	"github.com/super-individual/backend/internal/workspace"
 )
 
+func init() {
+	RegisterStage("plan", func(deps StageDeps) Stage {
+		return NewPlanStage(deps.LLM, deps.WS, deps.Cfg, deps.Skill)
+	})
+}
+
 // PlanStage creates a technical implementation plan from the design blueprint.
 type PlanStage struct {
 	llm       *llm.Client
@@ -111,68 +117,25 @@ func (s *PlanStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 
 // renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
 func (s *PlanStage) renderPrompts(requirement, design string, edgeCases []string, fileTree string, input *StageInput) (string, string, error) {
-	if s.skill != nil {
-		data := map[string]any{
-			"Requirement":       requirement,
-			"Design":            design,
-			"EdgeCases":         edgeCases,
-			"FileTree":          truncateFileTree(fileTree, s.cfg.Context.FileTreeMax),
-			"CompactionContext": ExtractString(input.StageData, "_compaction_context"),
-		}
-		sys, err := s.skill.RenderSystemPrompt(data)
-		if err != nil {
-			return "", "", err
-		}
-		usr, err := s.skill.RenderUserPrompt(data)
-		if err != nil {
-			return "", "", err
-		}
-		return sys, usr, nil
+	if s.skill == nil {
+		return "", "", fmt.Errorf("plan stage requires skill YAML (no hardcoded fallback)")
 	}
-	return s.buildSystemPrompt(fileTree), s.buildPrompt(requirement, design, edgeCases), nil
-}
-
-func (s *PlanStage) buildSystemPrompt(fileTree string) string {
-	var sb strings.Builder
-	sb.WriteString("You are a senior software architect. Create a detailed technical implementation plan.\n\n")
-	sb.WriteString("## Output Format\n")
-	sb.WriteString("Return a JSON object inside ```json``` with:\n")
-	sb.WriteString("- data_model: array of objects with {entity, changes: [{field, type, description}]}\n")
-	sb.WriteString("- api_endpoints: array of objects with {method, path, description, request_body, response}\n")
-	sb.WriteString("- frontend_components: array of objects with {component, file_path, description}\n")
-	sb.WriteString("- sub_tasks: array of objects with {id, title, file_paths: [string], difficulty: \"easy\"|\"medium\"|\"hard\", description}\n")
-	sb.WriteString("\n## sub_tasks Quality Rules\n")
-	sb.WriteString("Each sub_task MUST be small, concrete, and actionable:\n")
-	sb.WriteString("- id: use string format like T1, T2, T3 (NOT numbers)\n")
-	sb.WriteString("- file_paths: list ONLY real files that need to be created or modified (1-3 files per task)\n")
-	sb.WriteString("- description: specific enough that a developer knows exactly what to change in each file\n")
-	sb.WriteString("- Split work into 3-7 sub_tasks. Avoid vague tasks like implement the feature.\n")
-	sb.WriteString("- Prefer small targeted changes over large rewrites.\n\n")
-	sb.WriteString("- dependencies: array of strings - external packages needed\n\n")
-	if fileTree != "" {
-		sb.WriteString("## Project Structure\n```\n")
-		sb.WriteString(TruncateString(fileTree, s.cfg.Context.FileTreeMax))
-		sb.WriteString("\n```\n")
-		sb.WriteString("Use real file paths from the project structure above.\n")
+	data := map[string]any{
+		"Requirement":       requirement,
+		"Design":            design,
+		"EdgeCases":         edgeCases,
+		"FileTree":          truncateFileTree(fileTree, s.cfg.Context.FileTreeMax),
+		"CompactionContext": ExtractString(input.StageData, "_compaction_context"),
 	}
-	return sb.String()
-}
-
-func (s *PlanStage) buildPrompt(requirement, design string, edgeCases []string) string {
-	var sb strings.Builder
-	sb.WriteString("Create a technical implementation plan:\n\n")
-	sb.WriteString(fmt.Sprintf("### Requirement\n%s\n\n", requirement))
-	if design != "" {
-		sb.WriteString(fmt.Sprintf("### Design\n%s\n\n", design))
+	sys, err := s.skill.RenderSystemPrompt(data)
+	if err != nil {
+		return "", "", err
 	}
-	if len(edgeCases) > 0 {
-		sb.WriteString("### Edge Cases to Handle\n")
-		for _, ec := range edgeCases {
-			sb.WriteString(fmt.Sprintf("- %s\n", ec))
-		}
-		sb.WriteString("\n")
+	usr, err := s.skill.RenderUserPrompt(data)
+	if err != nil {
+		return "", "", err
 	}
-	return sb.String()
+	return sys, usr, nil
 }
 
 func (s *PlanStage) parsePlanOutput(raw string) (map[string]interface{}, error) {

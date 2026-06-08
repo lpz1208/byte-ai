@@ -77,6 +77,7 @@ func (r *Router) setupRoutes() {
 			pipeline.POST("/abort/:id", r.abortPipeline)
 			pipeline.POST("/permission", r.resolvePermission)
 			pipeline.GET("/stream/:id", r.streamPipeline)
+			pipeline.GET("/diffs/:id", r.getPipelineDiffs)
 		}
 
 		// Workspace routes
@@ -692,6 +693,134 @@ func (r *Router) getMetricsSummary(c *gin.Context) {
 		summary = r.metrics.Summary()
 	}
 	c.JSON(http.StatusOK, summary)
+}
+
+// getPipelineDiffs returns structured diff data for files modified by a pipeline.
+// It compares generated file content against the original files in the workspace.
+func (r *Router) getPipelineDiffs(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "pipeline id required"})
+		return
+	}
+
+	state, err := r.orchestrator.GetStatus(id)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "pipeline not found"})
+		return
+	}
+
+	// Extract generated files from generate stage output
+	type fileDiff struct {
+		Path      string `json:"path"`
+		Status    string `json:"status"`
+		Original  string `json:"original,omitempty"`
+		Modified  string `json:"modified,omitempty"`
+		Additions int    `json:"additions"`
+		Deletions int    `json:"deletions"`
+	}
+
+	var diffs []fileDiff
+
+	// Collect generated files from generate stage
+	genOutput, hasGen := state.StageOutputs["generate"]
+	if hasGen && genOutput != nil && genOutput.Data != nil {
+		genFiles, _ := genOutput.Data["generated_files"]
+		if m, ok := genFiles.(map[string]interface{}); ok {
+			for path, content := range m {
+				modified, _ := content.(string)
+				fd := fileDiff{
+					Path:     path,
+					Modified: modified,
+					Status:   "added",
+				}
+
+				// Try to read the original file from workspace
+				if result, err := r.orchestrator.ReadWorkspaceFile(id, path); err == nil && result != nil {
+					orig := result.Content
+					if orig != modified {
+						fd.Status = "modified"
+						fd.Original = orig
+						fd.Additions, fd.Deletions = countLineDiffs(orig, modified)
+					} else {
+						fd.Status = "unchanged"
+						fd.Original = orig
+					}
+				}
+
+				diffs = append(diffs, fd)
+			}
+		}
+	}
+
+	// Also check develop stage for additional modified files
+	devOutput, hasDev := state.StageOutputs["develop"]
+	if hasDev && devOutput != nil {
+		for _, path := range devOutput.FilesModified {
+			// Skip if already included from generate stage
+			found := false
+			for _, d := range diffs {
+				if d.Path == path {
+					found = true
+					break
+				}
+			}
+			if !found {
+				// Read the current version from workspace
+				if result, err := r.orchestrator.ReadWorkspaceFile(id, path); err == nil {
+					diffs = append(diffs, fileDiff{
+						Path:     path,
+						Status:   "modified",
+						Modified: result.Content,
+					})
+				}
+			}
+		}
+	}
+
+	if diffs == nil {
+		diffs = []fileDiff{}
+	}
+
+	c.JSON(http.StatusOK, gin.H{"files": diffs})
+}
+
+// countLineDiffs counts added and deleted lines between two strings.
+func countLineDiffs(original, modified string) (additions, deletions int) {
+	oldLines := strings.Split(original, "\n")
+	newLines := strings.Split(modified, "\n")
+
+	oldSet := make(map[string]int)
+	for _, l := range oldLines {
+		oldSet[l]++
+	}
+
+	newSet := make(map[string]int)
+	for _, l := range newLines {
+		newSet[l]++
+	}
+
+	for l, cnt := range newSet {
+		if oldCnt, ok := oldSet[l]; ok {
+			if cnt > oldCnt {
+				additions += cnt - oldCnt
+			}
+		} else {
+			additions += cnt
+		}
+	}
+
+	for l, cnt := range oldSet {
+		if newCnt, ok := newSet[l]; ok {
+			if cnt > newCnt {
+				deletions += cnt - newCnt
+			}
+		} else {
+			deletions += cnt
+		}
+	}
+
+	return
 }
 
 // corsMiddleware sets CORS headers for development.

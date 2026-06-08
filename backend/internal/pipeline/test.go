@@ -20,6 +20,12 @@ import (
 	"github.com/super-individual/backend/internal/workspace"
 )
 
+func init() {
+	RegisterStage("test", func(deps StageDeps) Stage {
+		return NewTestStage(deps.LLM, deps.WS, deps.Cfg, deps.Skill)
+	})
+}
+
 // TestStage runs automated tests and collects results.
 // If tests fail, it calls the LLM to generate fix suggestions but does NOT auto-retry.
 type TestStage struct {
@@ -391,25 +397,22 @@ func (s *TestStage) generateFixSuggestions(ctx context.Context, testOutput strin
 	return suggestions
 }
 
-// renderFixPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
+// renderFixPrompts returns (systemPrompt, userPrompt) from the skill YAML.
 func (s *TestStage) renderFixPrompts(testOutput string, input *StageInput) (string, string, error) {
-	if s.skill != nil {
-		data := map[string]any{
-			"TestOutput":        TruncateString(testOutput, s.cfg.Context.TestOutputMax),
-			"CompactionContext": ExtractString(input.StageData, "_compaction_context"),
-		}
-		sys, err := s.skill.RenderSystemPrompt(data)
-		if err != nil {
-			return "", "", err
-		}
-		usr, err := s.skill.RenderUserPrompt(data)
-		if err != nil {
-			return "", "", err
-		}
-		return sys, usr, nil
+	if s.skill == nil {
+		return "", "", fmt.Errorf("test stage requires skill YAML (no hardcoded fallback)")
 	}
-	sys := "You are a senior developer analyzing test failures. Provide concise fix suggestions."
-	usr := fmt.Sprintf("The following test failures occurred:\n\n%s\n\nProvide specific code fix suggestions.",
-		TruncateString(testOutput, s.cfg.Context.TestOutputMax))
+	data := map[string]any{
+		"TestOutput":        TruncateString(testOutput, s.cfg.Context.TestOutputMax),
+		"CompactionContext": ExtractString(input.StageData, "_compaction_context"),
+	}
+	sys, err := s.skill.RenderSystemPrompt(data)
+	if err != nil {
+		return "", "", err
+	}
+	usr, err := s.skill.RenderUserPrompt(data)
+	if err != nil {
+		return "", "", err
+	}
 	return sys, usr, nil
 }

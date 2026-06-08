@@ -3,6 +3,10 @@ label: 代码评审
 description: 对生成的代码进行自动化评审，检查风格、安全、性能和正确性
 type: review
 
+stage:
+  order: 90
+  phase: validation
+
 system_prompt: |
   You are an expert code reviewer. Analyze the provided code for:
 

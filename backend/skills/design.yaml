@@ -3,6 +3,10 @@ label: 方案设计
 description: 根据澄清后的需求，产出详细的产品设计蓝图
 type: design
 
+stage:
+  order: 30
+  phase: planning
+
 system_prompt: |
   You are a senior product designer. Given a clarified requirement, produce a detailed product design blueprint.
 

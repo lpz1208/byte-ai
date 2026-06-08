@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"strings"
 
 	"github.com/super-individual/backend/internal/config"
 	"github.com/super-individual/backend/internal/eino"
@@ -13,6 +12,12 @@ import (
 	"github.com/super-individual/backend/internal/skill"
 	"github.com/super-individual/backend/internal/workspace"
 )
+
+func init() {
+	RegisterStage("design", func(deps StageDeps) Stage {
+		return NewDesignStage(deps.LLM, deps.WS, deps.Cfg, deps.Skill)
+	})
+}
 
 // DesignStage produces a product design blueprint from clarified requirements.
 type DesignStage struct {
@@ -113,63 +118,25 @@ func (s *DesignStage) Process(ctx context.Context, input *StageInput) (*StageOut
 
 // renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
 func (s *DesignStage) renderPrompts(requirement string, criteria, areas []string, fileTree string, input *StageInput) (string, string, error) {
-	if s.skill != nil {
-		data := map[string]any{
-			"Requirement":        requirement,
-			"AcceptanceCriteria": criteria,
-			"AffectedAreas":      areas,
-			"FileTree":           truncateFileTree(fileTree, s.cfg.Context.FileTreeMax),
-			"CompactionContext":  ExtractString(input.StageData, "_compaction_context"),
-		}
-		sys, err := s.skill.RenderSystemPrompt(data)
-		if err != nil {
-			return "", "", err
-		}
-		usr, err := s.skill.RenderUserPrompt(data)
-		if err != nil {
-			return "", "", err
-		}
-		return sys, usr, nil
+	if s.skill == nil {
+		return "", "", fmt.Errorf("design stage requires skill YAML (no hardcoded fallback)")
 	}
-	return s.buildSystemPrompt(fileTree), s.buildPrompt(requirement, criteria, areas), nil
-}
-
-func (s *DesignStage) buildSystemPrompt(fileTree string) string {
-	var sb strings.Builder
-	sb.WriteString("You are a senior product designer. Given a clarified requirement, produce a detailed product design blueprint.\n\n")
-	sb.WriteString("## Output Format\n")
-	sb.WriteString("Return a JSON object inside ```json``` with these fields:\n")
-	sb.WriteString("- description: string - feature description (2-3 sentences)\n")
-	sb.WriteString("- ux_flow: array of strings - ordered user experience steps\n")
-	sb.WriteString("- ui_components: array of objects with {name, description, interactions}\n")
-	sb.WriteString("- acceptance_criteria: array of strings - refined from input\n")
-	sb.WriteString("- edge_cases: array of strings - error scenarios and edge cases\n")
-	sb.WriteString("- data_requirements: array of strings - data needed for the feature\n\n")
-	if fileTree != "" {
-		sb.WriteString("## Project Structure\n```\n")
-		sb.WriteString(TruncateString(fileTree, s.cfg.Context.FileTreeMax))
-		sb.WriteString("\n```\n")
+	data := map[string]any{
+		"Requirement":        requirement,
+		"AcceptanceCriteria": criteria,
+		"AffectedAreas":      areas,
+		"FileTree":           truncateFileTree(fileTree, s.cfg.Context.FileTreeMax),
+		"CompactionContext":  ExtractString(input.StageData, "_compaction_context"),
 	}
-	return sb.String()
-}
-
-func (s *DesignStage) buildPrompt(requirement string, criteria, areas []string) string {
-	var sb strings.Builder
-	sb.WriteString("Design a solution for the following requirement:\n\n")
-	sb.WriteString(fmt.Sprintf("### Requirement\n%s\n\n", requirement))
-	if len(criteria) > 0 {
-		sb.WriteString("### Acceptance Criteria\n")
-		for i, c := range criteria {
-			sb.WriteString(fmt.Sprintf("%d. %s\n", i+1, c))
-		}
-		sb.WriteString("\n")
+	sys, err := s.skill.RenderSystemPrompt(data)
+	if err != nil {
+		return "", "", err
 	}
-	if len(areas) > 0 {
-		sb.WriteString("### Affected Areas\n")
-		sb.WriteString(strings.Join(areas, ", "))
-		sb.WriteString("\n")
+	usr, err := s.skill.RenderUserPrompt(data)
+	if err != nil {
+		return "", "", err
 	}
-	return sb.String()
+	return sys, usr, nil
 }
 
 func (s *DesignStage) parseDesignOutput(raw string) map[string]interface{} {

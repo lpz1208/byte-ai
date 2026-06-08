@@ -2,10 +2,12 @@ package pipeline
 
 import (
 	"context"
+	"sort"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/super-individual/backend/internal/permission"
+	"github.com/super-individual/backend/internal/skill"
 	"github.com/super-individual/backend/internal/workspace"
 )
 
@@ -31,21 +33,6 @@ type StageMeta struct {
 	Name  string    `json:"name"`
 	Label string    `json:"label"`
 	Type  StageType `json:"type"`
-}
-
-// defaultStageMetas defines all available stages in canonical order.
-var defaultStageMetas = []StageMeta{
-	{Name: "coordinate", Label: "Workspace Coordinate", Type: StageTypeCoordinate},
-	{Name: "clarify", Label: "Clarify Requirements", Type: StageTypeClarify},
-	{Name: "design", Label: "Architecture Design", Type: StageTypeDesign},
-	{Name: "plan", Label: "Implementation Plan", Type: StageTypePlan},
-	{Name: "locate", Label: "Locate Files", Type: StageTypeLocate},
-	{Name: "generate", Label: "Generate Code", Type: StageTypeGenerate},
-	{Name: "develop", Label: "Develop & Integrate", Type: StageTypeDevelop},
-	{Name: "test", Label: "Run Tests", Type: StageTypeTest},
-	{Name: "review", Label: "Code Review", Type: StageTypeReview},
-	{Name: "deploy", Label: "Deploy", Type: StageTypeDeploy},
-	{Name: "knowledge", Label: "Knowledge Capture", Type: StageTypeKnowledge},
 }
 
 // StageInput is the input passed to a stage's Process method.
@@ -168,8 +155,14 @@ type ReplayEvent struct {
 }
 
 // NewPipelineState creates a new PipelineState with sensible defaults.
-func NewPipelineState(input, workspaceID string) *PipelineState {
+// activeStages determines the ordered list of stages for this pipeline;
+// if empty, defaults to all registered stages sorted by skill YAML order.
+func NewPipelineState(input, workspaceID string, activeStages ...[]string) *PipelineState {
 	now := time.Now()
+	stages := StageNames()
+	if len(activeStages) > 0 && len(activeStages[0]) > 0 {
+		stages = activeStages[0]
+	}
 	return &PipelineState{
 		ID:           uuid.New().String(),
 		Status:       StatusPending,
@@ -177,37 +170,73 @@ func NewPipelineState(input, workspaceID string) *PipelineState {
 		WorkspaceID:  workspaceID,
 		StageOutputs: make(map[string]*StageOutput),
 		HumanInputs:  make(map[string]string),
-		ActiveStages: StageNames(),
+		ActiveStages: stages,
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
 }
 
-// StageMetas returns a copy of the default stage metadata slice.
-func StageMetas() []StageMeta {
-	out := make([]StageMeta, len(defaultStageMetas))
-	copy(out, defaultStageMetas)
+// StageMetas returns metadata for all registered stages.
+// When a skill registry is provided, labels are sourced from YAML.
+func StageMetas(skills ...*skill.Registry) []StageMeta {
+	var reg *skill.Registry
+	if len(skills) > 0 {
+		reg = skills[0]
+	}
+	names := StageNamesFromRegistry(reg)
+	out := make([]StageMeta, 0, len(names))
+	for _, name := range names {
+		label := StageLabelFromRegistry(reg, name)
+		out = append(out, StageMeta{
+			Name:  name,
+			Label: label,
+			Type:  StageType(name),
+		})
+	}
 	return out
 }
 
-// StageNames returns the ordered list of all stage names.
+// StageNames returns the ordered list of all stage names from registered factories.
+// Uses skill YAML ordering when available.
 func StageNames() []string {
-	names := make([]string, len(defaultStageMetas))
-	for i, m := range defaultStageMetas {
-		names[i] = m.Name
-	}
-	return names
+	return RegisteredStageNamesSorted(nil)
 }
 
-// StageLabel returns the human-friendly label for a stage name,
-// or the name itself if the stage is unknown.
+// StageNamesFromRegistry returns stage names ordered by skill YAML metadata.
+func StageNamesFromRegistry(reg *skill.Registry) []string {
+	return RegisteredStageNamesSorted(reg)
+}
+
+// StageLabel returns the human-friendly label for a stage name.
+// When a skill registry is available, it uses the YAML label.
 func StageLabel(name string) string {
-	for _, m := range defaultStageMetas {
-		if m.Name == name {
-			return m.Label
+	return StageLabelFromRegistry(nil, name)
+}
+
+// StageLabelFromRegistry returns the stage label from skill YAML if available.
+func StageLabelFromRegistry(reg *skill.Registry, name string) string {
+	if reg != nil {
+		if sk, ok := reg.Get(name); ok && sk.Label != "" {
+			return sk.Label
 		}
 	}
+	// Fallback: use the stage name as-is
 	return name
+}
+
+// stageOrderMap provides a stable ordering for stages without YAML metadata.
+var stageOrderMap = map[string]int{
+	"coordinate": 10,
+	"clarify":    20,
+	"design":     30,
+	"plan":       40,
+	"locate":     50,
+	"generate":   60,
+	"develop":    70,
+	"test":       80,
+	"review":     90,
+	"deploy":     100,
+	"knowledge":  110,
 }
 
 // ClearOutputsFromStage removes outputs for stage and every downstream stage.
@@ -234,4 +263,22 @@ func ClearOutputsFromStage(outputs map[string]*StageOutput, activeStages []strin
 		}
 	}
 	return cleared
+}
+
+// EnsureStageOrder sorts stage names by their canonical order.
+func EnsureStageOrder(names []string) {
+	sort.Slice(names, func(i, j int) bool {
+		oi, oki := stageOrderMap[names[i]]
+		oj, okj := stageOrderMap[names[j]]
+		if oki && okj {
+			return oi < oj
+		}
+		if oki {
+			return true
+		}
+		if okj {
+			return false
+		}
+		return names[i] < names[j]
+	})
 }

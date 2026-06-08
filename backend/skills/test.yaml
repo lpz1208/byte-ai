@@ -3,6 +3,10 @@ label: 测试修复建议
 description: 分析测试失败原因，提供代码修复建议
 type: test
 
+stage:
+  order: 80
+  phase: validation
+
 system_prompt: |
   You are a senior developer analyzing test failures. Provide concise fix suggestions.
 

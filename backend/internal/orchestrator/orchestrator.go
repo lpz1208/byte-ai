@@ -123,7 +123,7 @@ func New(store PipelineStore, llmClient *llm.Client, ws *workspace.Workspace, cf
 }
 
 // registerStages creates and registers all pipeline stages using the
-// concrete stage implementations from the pipeline package.
+// factory registry and skill YAML ordering.
 func (o *Orchestrator) registerStages() {
 	// Helper to look up a skill by stage name.
 	lookupSkill := func(name string) *skill.Skill {
@@ -135,17 +135,29 @@ func (o *Orchestrator) registerStages() {
 		return nil
 	}
 
-	o.stages["coordinate"] = pipeline.NewCoordinateStage(o.llm, o.ws, o.cfg)
-	o.stages["clarify"] = pipeline.NewClarifyStage(o.llm, o.ws, o.cfg, lookupSkill("clarify"))
-	o.stages["design"] = pipeline.NewDesignStage(o.llm, o.ws, o.cfg, lookupSkill("design"))
-	o.stages["plan"] = pipeline.NewPlanStage(o.llm, o.ws, o.cfg, lookupSkill("plan"))
-	o.stages["locate"] = pipeline.NewLocateStage(o.llm, o.ws, o.cfg, lookupSkill("locate"))
-	o.stages["generate"] = pipeline.NewGenerateStage(o.llm, o.ws, o.cfg, lookupSkill("generate"))
-	o.stages["develop"] = pipeline.NewDevelopStage(o.llm, o.ws, o.cfg)
-	o.stages["test"] = pipeline.NewTestStage(o.llm, o.ws, o.cfg, lookupSkill("test"))
-	o.stages["review"] = pipeline.NewReviewStage(o.llm, o.ws, o.cfg, lookupSkill("review"))
-	o.stages["deploy"] = pipeline.NewDeployStage(o.llm, o.ws, o.cfg)
-	o.stages["knowledge"] = pipeline.NewKnowledgeStage(o.llm, o.ws, o.cfg)
+	// Get ordered stage names from skill YAML metadata (preferred)
+	// or fall back to Go-registered factories.
+	var stageNames []string
+	if o.skills != nil {
+		stageNames = pipeline.RegisteredStageNamesSorted(o.skills)
+	}
+	if len(stageNames) == 0 {
+		stageNames = pipeline.RegisteredStageNames()
+	}
+
+	for _, name := range stageNames {
+		stage, ok := pipeline.CreateStage(name, pipeline.StageDeps{
+			LLM:   o.llm,
+			WS:    o.ws,
+			Cfg:   o.cfg,
+			Skill: lookupSkill(name),
+		})
+		if !ok {
+			log.Printf("[Orchestrator] no factory registered for stage %q, skipping", name)
+			continue
+		}
+		o.stages[name] = stage
+	}
 }
 
 // emit sends an event to the configured consumer and all subscribers.
@@ -737,7 +749,7 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 		// After clarify, reassess complexity if adaptive pipeline is enabled.
 		if stageName == "clarify" && len(activeStages) > 3 {
 			complexity := pipeline.AssessComplexity(output)
-			newStages := pipeline.GetActiveStages(complexity)
+			newStages := pipeline.GetActiveStagesFromSkills(o.skills, complexity)
 			if len(newStages) != len(activeStages) {
 				activeStages = newStages
 				state.ActiveStages = newStages

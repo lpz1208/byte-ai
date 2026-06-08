@@ -14,6 +14,12 @@ import (
 	"github.com/super-individual/backend/internal/workspace"
 )
 
+func init() {
+	RegisterStage("locate", func(deps StageDeps) Stage {
+		return NewLocateStage(deps.LLM, deps.WS, deps.Cfg, deps.Skill)
+	})
+}
+
 // LocateStage identifies the exact files and functions that need modification
 // based on the technical plan and sub-tasks.
 type LocateStage struct {
@@ -170,83 +176,24 @@ func flexToEntry(f locateEntryFlexible) locateEntry {
 
 // renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
 func (s *LocateStage) renderPrompts(subTasks []map[string]interface{}, fileTree string, fileContents map[string]string, input *StageInput) (string, string, error) {
-	if s.skill != nil {
-		data := map[string]any{
-			"SubTasks":          subTasks,
-			"FileTree":          truncateFileTree(fileTree, s.cfg.Context.FileTreeMax),
-			"FileContents":      fileContents,
-			"CompactionContext": ExtractString(input.StageData, "_compaction_context"),
-		}
-		sys, err := s.skill.RenderSystemPrompt(data)
-		if err != nil {
-			return "", "", err
-		}
-		usr, err := s.skill.RenderUserPrompt(data)
-		if err != nil {
-			return "", "", err
-		}
-		return sys, usr, nil
+	if s.skill == nil {
+		return "", "", fmt.Errorf("locate stage requires skill YAML (no hardcoded fallback)")
 	}
-	return s.buildSystemPrompt(fileTree, fileContents), s.buildPrompt(subTasks), nil
-}
-
-func (s *LocateStage) buildSystemPrompt(fileTree string, fileContents map[string]string) string {
-	var sb strings.Builder
-	sb.WriteString("You are a senior developer who knows this codebase intimately. Given sub-tasks from a technical plan, locate the exact files and functions that need to be modified.\n\n")
-	sb.WriteString("## Output Format\n")
-	sb.WriteString("Return a JSON object inside ```json``` with a single key \"locations\", an array of objects:\n")
-	sb.WriteString("Each object: {task_id, task_title, file_path, change_type: \"modify\"|\"add\", target_function, reason}\n\n")
-
-	if fileTree != "" {
-		sb.WriteString("## Project Files\n```\n")
-		sb.WriteString(TruncateString(fileTree, s.cfg.Context.FileTreeMax))
-		sb.WriteString("\n```\n\n")
+	data := map[string]any{
+		"SubTasks":          subTasks,
+		"FileTree":          truncateFileTree(fileTree, s.cfg.Context.FileTreeMax),
+		"FileContents":      fileContents,
+		"CompactionContext": ExtractString(input.StageData, "_compaction_context"),
 	}
-
-	if len(fileContents) > 0 {
-		sb.WriteString("## Relevant File Contents\n")
-		for path, content := range fileContents {
-			sb.WriteString(fmt.Sprintf("### %s\n```\n%s\n```\n\n", path, TruncateString(content, s.cfg.Context.ContentMax)))
-		}
+	sys, err := s.skill.RenderSystemPrompt(data)
+	if err != nil {
+		return "", "", err
 	}
-
-	sb.WriteString("Use REAL file paths from the project structure above. If a sub-task requires a new file, set change_type to \"add\".\n")
-	return sb.String()
-}
-
-func (s *LocateStage) buildPrompt(subTasks []map[string]interface{}) string {
-	var sb strings.Builder
-	sb.WriteString("Locate the files and functions for these sub-tasks:\n\n")
-	for i, task := range subTasks {
-		id := fmt.Sprintf("task_%d", i+1)
-		if v, ok := task["id"].(string); ok && v != "" {
-			id = v
-		}
-		title := "unknown"
-		if v, ok := task["title"].(string); ok {
-			title = v
-		}
-		desc := ""
-		if v, ok := task["description"].(string); ok {
-			desc = v
-		}
-		sb.WriteString(fmt.Sprintf("### %s: %s\n%s\n\n", id, title, desc))
-
-		if paths, ok := task["file_paths"].([]string); ok && len(paths) > 0 {
-			sb.WriteString("Suggested paths: " + strings.Join(paths, ", ") + "\n\n")
-		} else if pathsRaw, ok := task["file_paths"].([]interface{}); ok {
-			var paths []string
-			for _, p := range pathsRaw {
-				if ps, ok := p.(string); ok {
-					paths = append(paths, ps)
-				}
-			}
-			if len(paths) > 0 {
-				sb.WriteString("Suggested paths: " + strings.Join(paths, ", ") + "\n\n")
-			}
-		}
+	usr, err := s.skill.RenderUserPrompt(data)
+	if err != nil {
+		return "", "", err
 	}
-	return sb.String()
+	return sys, usr, nil
 }
 
 func (s *LocateStage) extractSubTasks(data map[string]interface{}) []map[string]interface{} {

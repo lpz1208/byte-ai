@@ -13,6 +13,12 @@ import (
 	"github.com/super-individual/backend/internal/workspace"
 )
 
+func init() {
+	RegisterStage("develop", func(deps StageDeps) Stage {
+		return NewDevelopStage(deps.LLM, deps.WS, deps.Cfg)
+	})
+}
+
 // DevelopStage materializes generated code into the workspace filesystem.
 // It intentionally does not run build/test validation; executable checks belong
 // to the dedicated test/review stages, where failures can be shown to the LLM

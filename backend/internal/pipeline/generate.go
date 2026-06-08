@@ -18,6 +18,12 @@ import (
 	"github.com/super-individual/backend/internal/workspace"
 )
 
+func init() {
+	RegisterStage("generate", func(deps StageDeps) Stage {
+		return NewGenerateStage(deps.LLM, deps.WS, deps.Cfg, deps.Skill)
+	})
+}
+
 // GenerateStage calls the LLM to produce code in <<<FILE: path>>>...<<<ENDFILE>>> format.
 // It supports full-file mode and diff mode, injects coding style DNA and fix-loop context.
 type GenerateStage struct {
@@ -212,7 +218,32 @@ func (s *GenerateStage) processWithAgent(ctx context.Context, input *StageInput,
 	)
 
 	// Build an enhanced system prompt specifically for Agent mode
-	agentSystemPrompt := s.buildAgentSystemPrompt(systemPrompt, input)
+	// Render agent prompt from skill YAML
+	var agentSystemPrompt string
+	{
+		ws := input.Workspace
+		if ws == nil {
+			ws = s.ws
+		}
+		fileTree := ""
+		if ws != nil {
+			if ft, ftErr := ws.FileTree(); ftErr == nil {
+				fileTree = TruncateString(ft, s.cfg.Context.FileTreeMax)
+			}
+		}
+		agentData := map[string]any{
+			"BaseSystemPrompt": systemPrompt,
+			"FileTree":         fileTree,
+		}
+		var agentErr error
+		agentSystemPrompt, agentErr = s.skill.RenderAgentPrompt(agentData)
+		if agentErr != nil {
+			return nil, fmt.Errorf("generate: render agent prompt: %w", agentErr)
+		}
+		if agentSystemPrompt == "" {
+			agentSystemPrompt = systemPrompt
+		}
+	}
 
 	maxSteps := s.cfg.Pipeline.AgentMaxSteps
 	if maxSteps <= 0 {
@@ -290,208 +321,34 @@ func (s *GenerateStage) processWithAgent(ctx context.Context, input *StageInput,
 	}, nil
 }
 
-// renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
+// renderPrompts returns (systemPrompt, userPrompt) from the skill YAML.
 func (s *GenerateStage) renderPrompts(requirement, design string, subTasks, locations []interface{}, originalFiles map[string]string, projectContext string, input *StageInput) (string, string, error) {
-	if s.skill != nil {
-		data := map[string]any{
-			"Requirement":       requirement,
-			"Design":            design,
-			"SubTasks":          subTasks,
-			"Locations":         locations,
-			"OriginalFiles":     originalFiles,
-			"ProjectContext":    projectContext,
-			"StyleDNA":          s.extractStyleDNA(input.Workspace),
-			"Preferences":       s.loadPreferences(input.Workspace),
-			"FixLoopContext":    s.buildFixLoopPrompt(input.StageData),
-			"CompactionContext": ExtractString(input.StageData, "_compaction_context"),
-		}
-		sys, err := s.skill.RenderSystemPrompt(data)
-		if err != nil {
-			return "", "", err
-		}
-		usr, err := s.skill.RenderUserPrompt(data)
-		if err != nil {
-			return "", "", err
-		}
-		return sys, usr, nil
+	if s.skill == nil {
+		return "", "", fmt.Errorf("generate stage requires skill YAML (no hardcoded fallback)")
 	}
-	return s.buildSystemPrompt(originalFiles, input), s.buildPrompt(requirement, design, subTasks, locations, originalFiles, projectContext), nil
+	data := map[string]any{
+		"Requirement":       requirement,
+		"Design":            design,
+		"SubTasks":          subTasks,
+		"Locations":         locations,
+		"OriginalFiles":     originalFiles,
+		"ProjectContext":    projectContext,
+		"StyleDNA":          s.extractStyleDNA(input.Workspace),
+		"Preferences":       s.loadPreferences(input.Workspace),
+		"FixLoopContext":    s.buildFixLoopPrompt(input.StageData),
+		"CompactionContext": ExtractString(input.StageData, "_compaction_context"),
+	}
+	sys, err := s.skill.RenderSystemPrompt(data)
+	if err != nil {
+		return "", "", err
+	}
+	usr, err := s.skill.RenderUserPrompt(data)
+	if err != nil {
+		return "", "", err
+	}
+	return sys, usr, nil
 }
 
-// buildAgentSystemPrompt creates a system prompt specifically for Agent mode.
-// It includes tool usage instructions, the project file tree, and workflow guidance
-// so the LLM knows HOW to use tools and WHAT files exist in the project.
-func (s *GenerateStage) buildAgentSystemPrompt(basePrompt string, input *StageInput) string {
-	var sb strings.Builder
-
-	sb.WriteString(basePrompt)
-	sb.WriteString("\n\n")
-
-	// Tool usage instructions
-	sb.WriteString("## Available Tools\n\n")
-	sb.WriteString("You have access to the following tools. Use them to read existing code, understand the project, and write your changes:\n\n")
-
-	sb.WriteString("1. **file_read** 闂?Read any file in the project. Pass a relative path (e.g. \"src/App.vue\").\n")
-	sb.WriteString("   - Use `offset` and `limit` parameters for large files.\n")
-	sb.WriteString("   - You can also read directories to see their contents.\n")
-	sb.WriteString("   - IMPORTANT: Always read a file before editing it.\n\n")
-
-	sb.WriteString("2. **file_write** 闂?Write a complete file (creates or overwrites). Pass relative path and full content.\n")
-	sb.WriteString("   - Creates parent directories automatically.\n")
-	sb.WriteString("   - Use this for creating new files.\n\n")
-
-	sb.WriteString("3. **file_edit** 闂?Edit an existing file by replacing exact text. Pass filePath, old_string, new_string.\n")
-	sb.WriteString("   - The old_string must match EXACTLY (including whitespace and indentation).\n")
-	sb.WriteString("   - Prefer this over file_write for small changes to existing files.\n\n")
-
-	sb.WriteString("4. **shell** 闂?Execute a shell command (e.g. npm install, npm test, go build).\n")
-	sb.WriteString("   - Commands run in the project workspace directory.\n\n")
-
-	sb.WriteString("5. **grep** 闂?Search for a regex pattern across files. Useful for finding usages.\n\n")
-
-	sb.WriteString("6. **glob** 闂?List files matching a pattern (e.g. \"**/*.vue\", \"src/**/*.ts\").\n\n")
-
-	// Workflow guidance
-	sb.WriteString("## Workflow\n\n")
-	sb.WriteString("Follow this workflow for every task:\n\n")
-	sb.WriteString("1. **Understand the project** 闂?Use `file_read` to read key files (README.md, package.json, main entry points).\n")
-	sb.WriteString("2. **Locate relevant code** 闂?Use `grep` and `glob` to find files related to the task.\n")
-	sb.WriteString("3. **Read before writing** 闂?Always `file_read` a file before editing it.\n")
-	sb.WriteString("4. **Write code** 闂?Use `file_write` for new files, `file_edit` for changes to existing files.\n")
-	sb.WriteString("5. **Verify** 闂?Use `shell` to run tests or build commands if applicable.\n\n")
-	// CRITICAL: force the agent to produce a final text response
-	sb.WriteString("## CRITICAL: Finishing the Task\n\n")
-	sb.WriteString("After you have written all files, you MUST produce a final text response (NOT a tool call).\n")
-	sb.WriteString("Your final response should summarize what you did and list the files created/modified.\n")
-	sb.WriteString("If you only return tool calls and never produce a text response, the system will time out.\n")
-	sb.WriteString("Do NOT keep calling tools indefinitely. Write the files, then STOP and give a summary.\n\n")
-
-	// Project file tree
-	ws := input.Workspace
-	if ws == nil {
-		ws = s.ws
-	}
-	if ws != nil {
-		if fileTree, err := ws.FileTree(); err == nil && fileTree != "" {
-			sb.WriteString("## Project File Tree\n\n")
-			sb.WriteString("```\n")
-			sb.WriteString(TruncateString(fileTree, s.cfg.Context.FileTreeMax))
-			sb.WriteString("\n```\n\n")
-			sb.WriteString("Use `file_read` to read any file listed above.\n")
-		}
-	}
-
-	return sb.String()
-}
-
-func (s *GenerateStage) buildSystemPrompt(originalFiles map[string]string, input *StageInput) string {
-	var sb strings.Builder
-
-	sb.WriteString("You are an expert software developer. Your job is to produce the exact file contents needed to fulfill the requirement.\n\n")
-	sb.WriteString("CRITICAL RULES:\n")
-	sb.WriteString("1. Modify existing files directly 闂?output the MODIFIED file contents, NOT helper scripts or automation tools.\n")
-	sb.WriteString("2. Only create new files when adding genuinely new features or modules.\n")
-	sb.WriteString("3. Always use real file paths from the project structure.\n")
-	sb.WriteString("4. Write COMPLETE file contents, not partial snippets.\n\n")
-
-	// Style DNA injection
-	if styleDNA := s.extractStyleDNA(input.Workspace); styleDNA != "" {
-		sb.WriteString("## Project Coding Style\n")
-		sb.WriteString(styleDNA)
-		sb.WriteString("\n\n")
-	}
-
-	// Preference rules injection
-	if prefs := s.loadPreferences(input.Workspace); prefs != "" {
-		sb.WriteString("## Historical Preferences\n")
-		sb.WriteString("Apply these preferences when writing code:\n")
-		sb.WriteString(prefs)
-		sb.WriteString("\n\n")
-	}
-
-	// Fix loop context
-	if fixPrompt := s.buildFixLoopPrompt(input.StageData); fixPrompt != "" {
-		sb.WriteString("## Fix Loop Context\n")
-		sb.WriteString(fixPrompt)
-		sb.WriteString("\n\n")
-	}
-
-	sb.WriteString("## Output Format\n")
-	sb.WriteString("For each file, use EXACTLY this format:\n")
-	sb.WriteString("<<<FILE: path/to/file.ext>>>\n")
-	sb.WriteString("// complete file content here\n")
-	sb.WriteString("<<<ENDFILE>>>\n\n")
-	sb.WriteString("Important rules:\n")
-	sb.WriteString("- Write COMPLETE file contents, not partial snippets\n")
-	sb.WriteString("- Use real file paths from the project\n")
-	sb.WriteString("- Include all necessary imports\n")
-	sb.WriteString("- Follow the project's existing coding style\n")
-	sb.WriteString("- Add or update tests only when the requested change warrants it or the project already has a clear test setup.\n")
-	sb.WriteString("- Do not invent package scripts or dependencies for a trivial edit unless they are required by the task.\n")
-
-	return sb.String()
-}
-
-func (s *GenerateStage) buildPrompt(requirement, design string, subTasks []interface{}, locations []interface{}, originalFiles map[string]string, projectContext string) string {
-	var sb strings.Builder
-
-	// Inject project context FIRST so LLM knows the actual codebase
-	if projectContext != "" {
-		sb.WriteString("### Project Context (actual source files from the project)\n")
-		sb.WriteString(projectContext)
-		sb.WriteString("\n")
-	}
-
-	sb.WriteString("### Requirement\n")
-	sb.WriteString(requirement)
-	sb.WriteString("\n\n")
-
-	if design != "" {
-		sb.WriteString("### Design\n")
-		sb.WriteString(design)
-		sb.WriteString("\n\n")
-	}
-
-	if len(subTasks) > 0 {
-		sb.WriteString("### Sub-tasks\n")
-		for i, t := range subTasks {
-			if m, ok := t.(map[string]interface{}); ok {
-				title := ExtractString(m, "title")
-				desc := ExtractString(m, "description")
-				difficulty := ExtractString(m, "difficulty")
-				sb.WriteString(fmt.Sprintf("%d. [%s] %s: %s\n", i+1, difficulty, title, desc))
-			}
-		}
-		sb.WriteString("\n")
-	}
-
-	if len(locations) > 0 {
-		sb.WriteString("### File Locations\n")
-		sb.WriteString("| Task | File | Change Type | Target Function |\n")
-		sb.WriteString("|------|------|-------------|-----------------|\n")
-		for _, l := range locations {
-			if m, ok := l.(map[string]interface{}); ok {
-				taskTitle := ExtractString(m, "task_title")
-				filePath := ExtractString(m, "file_path")
-				changeType := ExtractString(m, "change_type")
-				targetFunc := ExtractString(m, "target_function")
-				sb.WriteString(fmt.Sprintf("| %s | %s | %s | %s |\n", taskTitle, filePath, changeType, targetFunc))
-			}
-		}
-		sb.WriteString("\n")
-	}
-
-	if len(originalFiles) > 0 {
-		sb.WriteString("### Original File Contents (for reference)\n")
-		for path, content := range originalFiles {
-			sb.WriteString(fmt.Sprintf("#### %s\n```\n%s\n```\n\n", path, TruncateString(content, s.cfg.Context.ContentMax)))
-		}
-	}
-
-	sb.WriteString("Generate the complete files now.\n")
-	sb.WriteString("If verification is useful, prefer the project's existing scripts and test framework. For trivial edits, keep the change limited to the requested files.\n")
-	return sb.String()
-}
 
 func shouldUseFocusedContext(data map[string]interface{}, subTasks, locations []interface{}, originalFiles map[string]string) bool {
 	if len(originalFiles) == 0 {

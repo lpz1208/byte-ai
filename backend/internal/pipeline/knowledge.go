@@ -11,6 +11,12 @@ import (
 	"github.com/super-individual/backend/internal/workspace"
 )
 
+func init() {
+	RegisterStage("knowledge", func(deps StageDeps) Stage {
+		return NewKnowledgeStage(deps.LLM, deps.WS, deps.Cfg)
+	})
+}
+
 // KnowledgeStage captures patterns from a completed pipeline run and writes
 // them to a knowledge file for future reference.
 type KnowledgeStage struct {

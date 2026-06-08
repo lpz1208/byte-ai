@@ -23,7 +23,8 @@ import {
   ListSkills,
   GetKnowledgeRecall,
   GetCrossStackFacts,
-  GetRunReport
+  GetRunReport,
+  GetPipelineDiffs
 } from '../../wailsjs/go/main/App'
 
 // 从 Wails 生成的类型定义
@@ -125,7 +126,8 @@ export const observabilityApi = {
   skills: async (): Promise<Record<string, any>> => ListSkills(),
   knowledgeRecall: async (id: string): Promise<Record<string, any>[]> => GetKnowledgeRecall(id),
   crossStackFacts: async (id: string): Promise<Record<string, any>> => GetCrossStackFacts(id),
-  runReport: async (id: string): Promise<Record<string, any>> => GetRunReport(id)
+  runReport: async (id: string): Promise<Record<string, any>> => GetRunReport(id),
+  pipelineDiffs: async (id: string): Promise<Record<string, any>> => GetPipelineDiffs(id)
 }
 
 // Workspace API

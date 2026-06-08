@@ -13,6 +13,12 @@ import (
 	"github.com/super-individual/backend/internal/workspace"
 )
 
+func init() {
+	RegisterStage("clarify", func(deps StageDeps) Stage {
+		return NewClarifyStage(deps.LLM, deps.WS, deps.Cfg, deps.Skill)
+	})
+}
+
 // ClarifyStage analyses raw user input, produces a structured requirement,
 // and identifies ambiguities that need human clarification.
 type ClarifyStage struct {
@@ -186,23 +192,16 @@ func (s *ClarifyStage) resumeWithAnswers(ctx context.Context, input *StageInput,
 	var systemPrompt, prompt string
 	var err error
 
-	if s.skill != nil {
-		systemPrompt, err = s.skill.RenderSystemPrompt(tplData)
-		if err != nil {
-			return nil, fmt.Errorf("clarify: render system prompt: %w", err)
-		}
-		prompt, err = s.skill.RenderResumePrompt(tplData)
-		if err != nil {
-			return nil, fmt.Errorf("clarify: render resume prompt: %w", err)
-		}
-	} else {
-		systemPrompt = s.buildSystemPromptWithFileTree(fileTree, keyFilesContent)
-		prompt = fmt.Sprintf(
-			"Original request:\n%s\n\nClarification questions:\n%v\n\nUser answers:\n%s\n\nReturn updated clarification JSON with questions as an empty array.",
-			input.UserInput,
-			extractPrevQuestions(input.StageData),
-			answers,
-		)
+	if s.skill == nil {
+		return nil, fmt.Errorf("clarify: skill YAML is required (no hardcoded fallback)")
+	}
+	systemPrompt, err = s.skill.RenderSystemPrompt(tplData)
+	if err != nil {
+		return nil, fmt.Errorf("clarify: render system prompt: %w", err)
+	}
+	prompt, err = s.skill.RenderResumePrompt(tplData)
+	if err != nil {
+		return nil, fmt.Errorf("clarify: render resume prompt: %w", err)
 	}
 
 	resp, err := s.llmChat(ctx, prompt, systemPrompt, input.StreamCallback)
@@ -237,23 +236,20 @@ func (s *ClarifyStage) llmChat(ctx context.Context, prompt, systemMsg string, cb
 	return s.einoModel.Chat(ctx, systemMsg, prompt)
 }
 
-// renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
+// renderPrompts returns (systemPrompt, userPrompt) from the skill YAML.
 func (s *ClarifyStage) renderPrompts(data map[string]any) (string, string, error) {
-	if s.skill != nil {
-		sys, err := s.skill.RenderSystemPrompt(data)
-		if err != nil {
-			return "", "", err
-		}
-		usr, err := s.skill.RenderUserPrompt(data)
-		if err != nil {
-			return "", "", err
-		}
-		return sys, usr, nil
+	if s.skill == nil {
+		return "", "", fmt.Errorf("clarify stage requires skill YAML (no hardcoded fallback)")
 	}
-	// Fallback without skill - use enhanced prompt with key files
-	fileTree, _ := data["FileTree"].(string)
-	keyFiles, _ := data["KeyFilesContent"].(string)
-	return s.buildSystemPromptWithFileTree(fileTree, keyFiles), s.buildInitialPrompt(data["UserInput"].(string)), nil
+	sys, err := s.skill.RenderSystemPrompt(data)
+	if err != nil {
+		return "", "", err
+	}
+	usr, err := s.skill.RenderUserPrompt(data)
+	if err != nil {
+		return "", "", err
+	}
+	return sys, usr, nil
 }
 
 func truncateFileTree(fileTree string, maxLen int) string {
@@ -261,50 +257,6 @@ func truncateFileTree(fileTree string, maxLen int) string {
 		return ""
 	}
 	return TruncateString(fileTree, maxLen)
-}
-
-// Fallback methods used when no skill is loaded.
-
-func (s *ClarifyStage) buildSystemPrompt(fileTree string) string {
-	var sb strings.Builder
-	sb.WriteString("You are a senior requirements analyst. Convert the user's request into structured JSON.\n\n")
-	sb.WriteString("## Output Format\n")
-	sb.WriteString("Return only one JSON object inside a ```json``` code block with these fields:\n")
-	sb.WriteString("- user_story: string, concise statement of the request\n")
-	sb.WriteString("- acceptance_criteria: array of verifiable criteria\n")
-	sb.WriteString("- affected_areas: array of likely modules, packages, pages, or files\n")
-	sb.WriteString("- questions: array of clarification questions; empty when the request is clear\n")
-	sb.WriteString("- complexity: one of \"analysis\", \"trivial\", \"simple\", \"normal\", \"complex\"\n")
-	sb.WriteString("- task_type: one of \"analysis\" or \"implementation\"\n")
-	sb.WriteString("- read_only: boolean, true for summarize, analyze, explain, inspect, or report requests\n\n")
-	sb.WriteString("Use complexity \"analysis\", task_type \"analysis\", and read_only true when the user asks for a project summary, analysis, explanation, or report without asking for code changes.\n")
-	return sb.String()
-}
-
-// buildSystemPromptWithFileTree builds the system prompt with file tree and key files content
-func (s *ClarifyStage) buildSystemPromptWithFileTree(fileTree, keyFilesContent string) string {
-	base := s.buildSystemPrompt("")
-
-	if fileTree != "" {
-		base += "## Project File Tree\n"
-		base += "```\n"
-		base += truncateFileTree(fileTree, s.cfg.Context.FileTreeMax)
-		base += "\n```\n\n"
-		base += "Use this file tree to identify affected_areas accurately.\n\n"
-	}
-
-	if keyFilesContent != "" {
-		base += "## Key Project Files\n\n"
-		base += keyFilesContent
-		base += "\n"
-	}
-
-	return base
-}
-
-func (s *ClarifyStage) buildInitialPrompt(userInput string) string {
-	prompt := fmt.Sprintf("Analyze the following request and return structured JSON clarification:\n\n%s", userInput)
-	return prompt
 }
 
 func (s *ClarifyStage) parseClarification(raw string) (map[string]interface{}, error) {

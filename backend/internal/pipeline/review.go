@@ -14,6 +14,12 @@ import (
 	"github.com/super-individual/backend/internal/workspace"
 )
 
+func init() {
+	RegisterStage("review", func(deps StageDeps) Stage {
+		return NewReviewStage(deps.LLM, deps.WS, deps.Cfg, deps.Skill)
+	})
+}
+
 // ReviewStage performs automated code review on generated code.
 // It checks for style compliance, security issues, performance, and maintainability.
 type ReviewStage struct {
@@ -130,58 +136,23 @@ func (s *ReviewStage) Process(ctx context.Context, input *StageInput) (*StageOut
 
 // renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
 func (s *ReviewStage) renderPrompts(files map[string]string, testSummary string, input *StageInput) (string, string, error) {
-	if s.skill != nil {
-		data := map[string]any{
-			"Files":             files,
-			"TestSummary":       testSummary,
-			"CompactionContext": ExtractString(input.StageData, "_compaction_context"),
-		}
-		sys, err := s.skill.RenderSystemPrompt(data)
-		if err != nil {
-			return "", "", err
-		}
-		usr, err := s.skill.RenderUserPrompt(data)
-		if err != nil {
-			return "", "", err
-		}
-		return sys, usr, nil
+	if s.skill == nil {
+		return "", "", fmt.Errorf("review stage requires skill YAML (no hardcoded fallback)")
 	}
-	return s.buildSystemPrompt(), s.buildPrompt(files, testSummary), nil
-}
-
-func (s *ReviewStage) buildSystemPrompt() string {
-	var sb strings.Builder
-	sb.WriteString("You are an expert code reviewer. Analyze the provided code for:\n\n")
-	sb.WriteString("1. **Code Style**: Does the code follow consistent style patterns? Are naming conventions appropriate?\n")
-	sb.WriteString("2. **Security**: Are there any security vulnerabilities (SQL injection, XSS, path traversal, etc.)?\n")
-	sb.WriteString("3. **Performance**: Are there obvious performance issues (N+1 queries, unnecessary allocations, missing indexes)?\n")
-	sb.WriteString("4. **Maintainability**: Is the code readable? Are functions appropriately sized? Is error handling correct?\n")
-	sb.WriteString("5. **Correctness**: Does the code correctly implement the required functionality?\n\n")
-	sb.WriteString("## Output Format\n")
-	sb.WriteString("Return a JSON object inside ```json``` with:\n")
-	sb.WriteString("- summary: string - overall assessment (2-3 sentences)\n")
-	sb.WriteString("- score: number - quality score from 0.0 to 1.0\n")
-	sb.WriteString("- issues: array of objects with {severity: \"critical\"|\"warning\"|\"info\", file, line, description, suggestion}\n")
-	sb.WriteString("- approved: boolean - whether the code passes review\n")
-	return sb.String()
-}
-
-func (s *ReviewStage) buildPrompt(files map[string]string, testSummary string) string {
-	var sb strings.Builder
-	sb.WriteString("Review the following generated code:\n\n")
-
-	for path, content := range files {
-		sb.WriteString(fmt.Sprintf("### %s\n```%s\n%s\n```\n\n", path, fileExtension(path), content))
+	data := map[string]any{
+		"Files":             files,
+		"TestSummary":       testSummary,
+		"CompactionContext": ExtractString(input.StageData, "_compaction_context"),
 	}
-
-	if testSummary != "" {
-		sb.WriteString("### Test Results\n")
-		sb.WriteString(testSummary)
-		sb.WriteString("\n")
+	sys, err := s.skill.RenderSystemPrompt(data)
+	if err != nil {
+		return "", "", err
 	}
-
-	sb.WriteString("Provide your code review in the specified JSON format.\n")
-	return sb.String()
+	usr, err := s.skill.RenderUserPrompt(data)
+	if err != nil {
+		return "", "", err
+	}
+	return sys, usr, nil
 }
 
 func (s *ReviewStage) parseReviewOutput(raw string) map[string]interface{} {

@@ -10,6 +10,12 @@ import (
 	"github.com/super-individual/backend/internal/workspace"
 )
 
+func init() {
+	RegisterStage("coordinate", func(deps StageDeps) Stage {
+		return NewCoordinateStage(deps.LLM, deps.WS, deps.Cfg)
+	})
+}
+
 // CoordinateStage checks workspace context for conflicting tasks and
 // produces a coordination summary before the pipeline proceeds to clarify.
 type CoordinateStage struct {

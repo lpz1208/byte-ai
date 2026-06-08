@@ -1,0 +1,8 @@
+name: coordinate
+label: 工作空间协调
+description: 收集工作空间上下文，检测并行 pipeline 冲突
+type: coordinate
+
+stage:
+  order: 10
+  phase: coordination

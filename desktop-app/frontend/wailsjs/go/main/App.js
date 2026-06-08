@@ -42,6 +42,10 @@ export function GetMetricsSummary() {
   return window['go']['main']['App']['GetMetricsSummary']();
 }
 
+export function GetPipelineDiffs(arg1) {
+  return window['go']['main']['App']['GetPipelineDiffs'](arg1);
+}
+
 export function GetPipelineMetrics(arg1) {
   return window['go']['main']['App']['GetPipelineMetrics'](arg1);
 }

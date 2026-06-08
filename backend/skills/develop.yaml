@@ -1,0 +1,8 @@
+name: develop
+label: 开发集成
+description: 将生成的代码文件写入工作空间并格式化
+type: develop
+
+stage:
+  order: 70
+  phase: implementation

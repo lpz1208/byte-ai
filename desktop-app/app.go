@@ -387,6 +387,13 @@ func (a *App) GetRunReport(id string) (map[string]interface{}, error) {
 	return result, err
 }
 
+// GetPipelineDiffs 获取流水线文件变更 diff
+func (a *App) GetPipelineDiffs(id string) (map[string]interface{}, error) {
+	var result map[string]interface{}
+	err := a.doRequest("GET", "/api/pipeline/diffs/"+id, nil, &result)
+	return result, err
+}
+
 // ==================== 辅助方法 ====================
 
 // doRequest 执行 HTTP 请求到 backend

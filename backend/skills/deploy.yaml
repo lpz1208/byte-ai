@@ -1,0 +1,8 @@
+name: deploy
+label: 部署
+description: 执行 Git 提交、推送和 Pull Request 创建
+type: deploy
+
+stage:
+  order: 100
+  phase: delivery

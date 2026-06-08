@@ -64,6 +64,11 @@
               <div class="message-bubble rendered-output" v-html="renderStage(activeTab, activeTabOutput)"></div>
             </div>
           </div>
+          <!-- Diff viewer for generate/develop stages -->
+          <DiffViewer
+            v-if="diffData.length > 0 && (activeTab === 'generate' || activeTab === 'develop')"
+            :files="diffData"
+          />
         </template>
 
         <template v-else-if="isRunningTab && currentStreamingText && canShowStreaming">
@@ -200,6 +205,8 @@ import MarkdownIt from 'markdown-it'
 import { usePipelineStore } from '@/stores/pipeline'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { observabilityApi } from '@/api/wails-client'
+import DiffViewer from '@/components/DiffViewer.vue'
+import type { DiffFile } from '@/components/DiffViewer.vue'
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true })
 
@@ -235,6 +242,7 @@ const pipelineMetrics = ref<Record<string, any> | null>(null)
 const knowledgeHits = ref<Record<string, any>[]>([])
 const crossStackFacts = ref<Record<string, any> | null>(null)
 const runReport = ref<Record<string, any> | null>(null)
+const diffData = ref<DiffFile[]>([])
 
 const activeStageNames = computed(() => {
   if (!state.value) return allStages.map(s => s.name)
@@ -689,16 +697,20 @@ function scrollToBottom() {
 async function loadObservability() {
   if (!pipelineId.value) return
   const id = pipelineId.value
-  const [metrics, hits, facts, report] = await Promise.all([
+  const [metrics, hits, facts, report, diffs] = await Promise.all([
     observabilityApi.pipelineMetrics(id).catch(() => null),
     observabilityApi.knowledgeRecall(id).catch(() => []),
     observabilityApi.crossStackFacts(id).catch(() => null),
-    observabilityApi.runReport(id).catch(() => null)
+    observabilityApi.runReport(id).catch(() => null),
+    observabilityApi.pipelineDiffs(id).catch(() => null)
   ])
   pipelineMetrics.value = metrics
   knowledgeHits.value = hits || []
   crossStackFacts.value = facts
   runReport.value = report
+  if (diffs && Array.isArray(diffs.files)) {
+    diffData.value = diffs.files
+  }
 }
 
 function fmtNum(v: any) {

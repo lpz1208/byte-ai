@@ -3,6 +3,10 @@ label: 代码定位
 description: 根据技术计划中的子任务，定位需要修改的文件和函数
 type: locate
 
+stage:
+  order: 50
+  phase: planning
+
 system_prompt: |
   You are a senior developer who knows this codebase intimately. Given sub-tasks from a technical plan, locate the exact files and functions that need to be modified.
 
