@@ -565,10 +565,18 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 		log.Printf("[Orchestrator] pipeline goroutine exit: id=%s, status=%s", state.ID, state.Status)
 	}()
 
-	// Determine active stages. Start with all configured stages.
-	activeStages := state.ActiveStages
+	// Determine active stages. Always reorder by skill YAML order so that
+	// legacy pipelines persisted with alphabetical (or otherwise wrong) order
+	// are corrected at runtime. This prevents stages like `deploy` from
+	// executing before `design`/`develop`/`generate`.
+	activeStages := pipeline.ReorderStagesByRegistry(state.ActiveStages, o.skills)
 	if len(activeStages) == 0 {
-		activeStages = pipeline.StageNames()
+		activeStages = pipeline.StageNamesFromRegistry(o.skills)
+	}
+	if !pipeline.EqualStringSlices(state.ActiveStages, activeStages) {
+		log.Printf("[Orchestrator] active stages reordered from %v to %v", state.ActiveStages, activeStages)
+		state.ActiveStages = activeStages
+		o.store.Save(state)
 	}
 	log.Printf("[Orchestrator] active stages: %v", activeStages)
 
@@ -746,11 +754,19 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 			}
 		}
 
-		// After clarify, reassess complexity if adaptive pipeline is enabled.
-		if stageName == "clarify" && len(activeStages) > 3 {
+		// After clarify, reassess complexity. We do not gate on
+		// len(activeStages) because a replay of clarify in an already-shrunk
+		// pipeline (e.g. analysis mode → user clarifies differently) must be
+		// able to expand the stage list back out. The equality check below
+		// already handles the no-op case.
+		if stageName == "clarify" {
 			complexity := pipeline.AssessComplexity(output)
 			newStages := pipeline.GetActiveStagesFromSkills(o.skills, complexity)
-			if len(newStages) != len(activeStages) {
+			// Apply new stages whenever they differ in content OR order.
+			// Length-only comparison misses the case where the filter returns
+			// the same set but in canonical order (which is the fix we want
+			// to apply to alphabetically-persisted legacy state).
+			if !pipeline.EqualStringSlices(newStages, activeStages) {
 				activeStages = newStages
 				state.ActiveStages = newStages
 
@@ -797,11 +813,22 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 
 				o.store.Save(state)
 
+				// Rewind to generate so the next iteration of the outer loop
+				// (which does `i++`) lands on generate. If generate is not in
+				// the active stage list (e.g. read-only analysis flow that
+				// somehow reached test), we cannot rewind; log loudly and skip
+				// the retry so we don't silently progress past a real failure.
+				rewound := false
 				for j, s := range activeStages {
 					if s == "generate" {
 						i = j - 1
+						rewound = true
 						break
 					}
+				}
+				if !rewound {
+					log.Printf("[Orchestrator] fix-loop wanted to rewind to generate but it is not in activeStages=%v; skipping retry",
+						activeStages)
 				}
 				continue
 			}
@@ -1552,9 +1579,9 @@ func (o *Orchestrator) recordMetrics(state *pipeline.PipelineState) {
 	var totalCost float64
 	var totalDuration int64
 
-	stageOrder := state.ActiveStages
+	stageOrder := pipeline.ReorderStagesByRegistry(state.ActiveStages, o.skills)
 	if len(stageOrder) == 0 {
-		stageOrder = pipeline.StageNames()
+		stageOrder = pipeline.StageNamesFromRegistry(o.skills)
 	}
 	for _, stageName := range stageOrder {
 		output := state.StageOutputs[stageName]

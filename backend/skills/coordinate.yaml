@@ -6,3 +6,4 @@ type: coordinate
 stage:
   order: 10
   phase: coordination
+  complexities: [complex]

@@ -6,3 +6,4 @@ type: develop
 stage:
   order: 70
   phase: implementation
+  complexities: [trivial, simple, normal, complex]

@@ -214,12 +214,17 @@ func (s *TestStage) detectLintCommand(workingDir string) string {
 		return err == nil
 	}
 
-	// Node.js projects
+	// Node.js projects — prefer package-script > fast modern tools > eslint
 	if exists("package.json") {
 		if s.hasNPMScript(workingDir, "lint") {
 			return "npm run lint"
 		}
-		// Check for eslint in devDependencies
+		if s.hasNPMDevDep(workingDir, "biome") {
+			return "npx biome check ."
+		}
+		if s.hasNPMDevDep(workingDir, "oxlint") {
+			return "npx oxlint ."
+		}
 		if s.hasNPMDevDep(workingDir, "eslint") {
 			return "npx eslint ."
 		}
@@ -228,6 +233,18 @@ func (s *TestStage) detectLintCommand(workingDir string) string {
 	// Go projects
 	if exists("go.mod") {
 		return "go vet ./..."
+	}
+
+	// Python projects
+	if exists("pyproject.toml") || exists("setup.cfg") || exists(".ruff.toml") || exists("ruff.toml") {
+		if hasCommand("ruff") {
+			return "ruff check ."
+		}
+	}
+	if exists("pyproject.toml") || exists("setup.cfg") || exists(".flake8") || exists("setup.ini") {
+		if hasCommand("flake8") {
+			return "flake8 ."
+		}
 	}
 
 	return ""
@@ -268,7 +285,64 @@ func (s *TestStage) detectTestCommand(workingDir string) string {
 	if exists("Makefile") {
 		return "make test"
 	}
+	// Python projects — prefer pytest
+	if exists("pytest.ini") || exists("pyproject.toml") || exists("setup.cfg") {
+		if hasPythonDep(workingDir, "pytest") || exists("pytest.ini") || exists("pyproject.toml") || exists("setup.cfg") {
+			if hasCommand("pytest") {
+				return "pytest"
+			}
+		}
+	}
+	if exists("requirements.txt") || exists("Pipfile") {
+		if hasPythonDep(workingDir, "pytest") && hasCommand("pytest") {
+			return "pytest"
+		}
+	}
 	return "" // no recognizable project
+}
+
+// hasPythonDep scans Python dependency files for a dependency name.
+// Searches requirements.txt and Pipfile (case-insensitive substring match
+// on the package name; supports "==", ">=", "<=" version specifiers).
+func hasPythonDep(workingDir, dep string) bool {
+	depLower := strings.ToLower(strings.TrimSpace(dep))
+	if depLower == "" {
+		return false
+	}
+	for _, name := range []string{"requirements.txt", "Pipfile", "dev-requirements.txt", "requirements-dev.txt"} {
+		path := filepath.Join(workingDir, name)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "-") {
+				continue
+			}
+			// strip version specifier
+			namePart := line
+			for _, sep := range []string{"=", "<", ">", "!", "~", " "} {
+				if idx := strings.Index(namePart, sep); idx >= 0 {
+					namePart = namePart[:idx]
+				}
+			}
+			namePart = strings.ToLower(strings.TrimSpace(namePart))
+			if namePart == depLower {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasCommand checks whether the given binary is available on PATH.
+func hasCommand(name string) bool {
+	if name == "" {
+		return false
+	}
+	_, err := exec.LookPath(name)
+	return err == nil
 }
 
 // hasNPMScript reads package.json and checks whether the given script name exists.
@@ -327,6 +401,8 @@ func (s *TestStage) runTests(ctx context.Context, workingDir, cmdStr string) (st
 }
 
 // parseTestOutput analyses test output to extract pass/fail/coverage numbers.
+// It tries multiple framework-specific parsers in order; the first one that
+// recognizes the output wins. If none match, defaults to "1 passed, 1 total".
 func (s *TestStage) parseTestOutput(output string, err error) *TestResults {
 	results := &TestResults{
 		Output: TruncateString(output, s.cfg.Context.TestOutputMax),
@@ -338,41 +414,156 @@ func (s *TestStage) parseTestOutput(output string, err error) *TestResults {
 		return results
 	}
 
-	// Try npm/Jest patterns
-	passRe := regexp.MustCompile(`Tests:\s+(\d+)\s+passed`)
-	failRe := regexp.MustCompile(`(\d+)\s+failed`)
-	covRe := regexp.MustCompile(`(\d+(?:\.\d+)?)\s*%`)
-
-	if m := passRe.FindStringSubmatch(output); len(m) > 1 {
-		fmt.Sscanf(m[1], "%d", &results.Passed)
-	}
-	if m := failRe.FindStringSubmatch(output); len(m) > 1 {
-		fmt.Sscanf(m[1], "%d", &results.Failed)
-	}
-
-	// Try go test patterns
-	if results.Passed == 0 && results.Failed == 0 {
-		passRe2 := regexp.MustCompile(`ok\s+`)
-		failRe2 := regexp.MustCompile(`FAIL\s+`)
-		results.Passed = len(passRe2.FindAllString(output, -1))
-		results.Failed = len(failRe2.FindAllString(output, -1))
+	for _, parser := range []func(string, *TestResults) bool{
+		parseJestOutput,
+		parsePytestOutput,
+		parseGoTestOutput,
+		parseVitestOutput,
+		parseMochaOutput,
+	} {
+		if parser(output, results) {
+			results.Total = results.Passed + results.Failed
+			return results
+		}
 	}
 
-	// Coverage
-	if m := covRe.FindStringSubmatch(output); len(m) > 1 {
+	// Default: assume all passed if no errors and no pattern matched
+	results.Passed = 1
+	results.Total = 1
+	return results
+}
+
+// coverageRegex matches "NN%" or "NN.N%" anywhere in the output.
+var coverageRegex = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*%`)
+
+func extractCoverage(output string) float32 {
+	if m := coverageRegex.FindStringSubmatch(output); len(m) > 1 {
 		var cov float32
 		fmt.Sscanf(m[1], "%f", &cov)
-		results.Coverage = cov
+		return cov
 	}
+	return 0
+}
 
-	results.Total = results.Passed + results.Failed
-	if results.Total == 0 {
-		// Default: assume all passed if no errors
-		results.Passed = 1
-		results.Total = 1
+// parseJestOutput recognises Jest's standard summary line:
+//
+//	"Tests:       5 passed, 2 failed, 1 skipped, 8 total"
+//
+// Returns true if the Jest pattern was found.
+func parseJestOutput(output string, r *TestResults) bool {
+	re := regexp.MustCompile(`Tests:\s+(\d+)\s+passed(?:,\s+(\d+)\s+failed)?`)
+	m := re.FindStringSubmatch(output)
+	if len(m) == 0 {
+		return false
 	}
+	fmt.Sscanf(m[1], "%d", &r.Passed)
+	if len(m) > 2 && m[2] != "" {
+		fmt.Sscanf(m[2], "%d", &r.Failed)
+	}
+	r.Coverage = extractCoverage(output)
+	return true
+}
 
-	return results
+// parsePytestOutput recognises pytest's terminal summary:
+//
+//	"===== 5 passed, 2 failed, 1 skipped, 1 error in 1.23s ====="
+//
+// Returns true if the pytest summary line is found.
+func parsePytestOutput(output string, r *TestResults) bool {
+	// require the distinctive pytest "in N.NNs" trailing timestamp
+	tailRe := regexp.MustCompile(`in\s+\d+(?:\.\d+)?s\s*=*\s*$`)
+	if !tailRe.MatchString(strings.TrimRight(output, " \t\n\r")) {
+		return false
+	}
+	if passM := regexp.MustCompile(`(\d+)\s+passed`).FindStringSubmatch(output); len(passM) > 1 {
+		fmt.Sscanf(passM[1], "%d", &r.Passed)
+	}
+	if failM := regexp.MustCompile(`(\d+)\s+failed`).FindStringSubmatch(output); len(failM) > 1 {
+		fmt.Sscanf(failM[1], "%d", &r.Failed)
+	}
+	if r.Passed == 0 && r.Failed == 0 {
+		// matched tail but no counts → not pytest
+		return false
+	}
+	r.Coverage = extractCoverage(output)
+	return true
+}
+
+// parseGoTestOutput recognises Go test output:
+//
+//	"ok\tpkg/foo\t0.12s"
+//	"FAIL\tpkg/foo\t[build failed]"
+//	"--- PASS: TestX (0.01s)"
+//	"    --- PASS: TestX/sub_a (0.00s)"   (subtests are indented)
+//	"--- FAIL: TestY (0.02s)"
+//
+// Counts both package-level and subtest-level results.
+func parseGoTestOutput(output string, r *TestResults) bool {
+	// Package-level: require non-empty content after FAIL/ok (so the trailing
+	// bare "FAIL\n" or "PASS\n" status lines don't inflate the count).
+	pkgOK := len(regexp.MustCompile(`(?m)^ok\s+\S`).FindAllString(output, -1))
+	pkgFail := len(regexp.MustCompile(`(?m)^FAIL\s+\S`).FindAllString(output, -1))
+	// Subtest-level: NOT anchored to line-start (subtests are indented with spaces).
+	subPass := len(regexp.MustCompile(`--- PASS:\s`).FindAllString(output, -1))
+	subFail := len(regexp.MustCompile(`--- FAIL:\s`).FindAllString(output, -1))
+
+	// Prefer subtest counts when available; fall back to package counts.
+	if subPass+subFail > 0 {
+		r.Passed = subPass
+		r.Failed = subFail
+	} else if pkgOK+pkgFail > 0 {
+		r.Passed = pkgOK
+		r.Failed = pkgFail
+	} else {
+		return false
+	}
+	// Coverage: "coverage: 87.5% of statements"
+	if m := regexp.MustCompile(`coverage:\s+(\d+(?:\.\d+)?)%`).FindStringSubmatch(output); len(m) > 1 {
+		var cov float32
+		fmt.Sscanf(m[1], "%f", &cov)
+		r.Coverage = cov
+	}
+	return true
+}
+
+// parseVitestOutput recognises Vitest summary:
+//
+//	"Tests  8 passed (2) | 1 failed (1)"
+//
+// Returns true if found.
+func parseVitestOutput(output string, r *TestResults) bool {
+	// Vitest often prints "Tests  X passed" (no colon) and may include "(N)" todo/skipped markers.
+	re := regexp.MustCompile(`Tests\s+(\d+)\s+passed(?:\s+\([^)]*\))?(?:\s*\|\s*(\d+)\s+failed)?`)
+	m := re.FindStringSubmatch(output)
+	if len(m) == 0 {
+		return false
+	}
+	fmt.Sscanf(m[1], "%d", &r.Passed)
+	if len(m) > 2 && m[2] != "" {
+		fmt.Sscanf(m[2], "%d", &r.Failed)
+	}
+	r.Coverage = extractCoverage(output)
+	return true
+}
+
+// parseMochaOutput recognises Mocha's summary:
+//
+//	"  passing: 5\n  failing: 1\n  pending: 2\n"
+//
+// Returns true if found.
+func parseMochaOutput(output string, r *TestResults) bool {
+	passRe := regexp.MustCompile(`(\d+)\s+passing`)
+	failRe := regexp.MustCompile(`(\d+)\s+failing`)
+	passM := passRe.FindStringSubmatch(output)
+	if len(passM) == 0 {
+		return false
+	}
+	fmt.Sscanf(passM[1], "%d", &r.Passed)
+	if failM := failRe.FindStringSubmatch(output); len(failM) > 1 {
+		fmt.Sscanf(failM[1], "%d", &r.Failed)
+	}
+	r.Coverage = extractCoverage(output)
+	return true
 }
 
 // generateFixSuggestions calls the LLM to analyze test failures and suggest fixes.

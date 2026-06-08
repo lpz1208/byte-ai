@@ -6,3 +6,4 @@ type: deploy
 stage:
   order: 100
   phase: delivery
+  complexities: [trivial, simple, normal, complex]

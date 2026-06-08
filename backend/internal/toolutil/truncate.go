@@ -159,38 +159,3 @@ func saveTruncatedContent(content string, workspaceRoot string) (string, error) 
 
 	return fullPath, nil
 }
-
-// CleanOldTruncations removes truncation files older than MaxTruncationAge.
-// This should be called periodically to prevent unbounded disk usage.
-func CleanOldTruncations(workspaceRoot string) error {
-	dir := filepath.Join(workspaceRoot, TruncationSubDir)
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-
-	cutoff := time.Now().Add(-MaxTruncationAge)
-	var cleaned int
-
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
-			continue
-		}
-		if info.ModTime().Before(cutoff) {
-			path := filepath.Join(dir, entry.Name())
-			if err := os.Remove(path); err == nil {
-				cleaned++
-			}
-		}
-	}
-
-	return nil
-}

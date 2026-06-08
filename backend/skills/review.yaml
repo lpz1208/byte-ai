@@ -6,6 +6,7 @@ type: review
 stage:
   order: 90
   phase: validation
+  complexities: [trivial, simple, normal, complex]
 
 system_prompt: |
   You are an expert code reviewer. Analyze the provided code for:

@@ -6,6 +6,7 @@ type: generate
 stage:
   order: 60
   phase: implementation
+  complexities: [normal, complex]
 
 system_prompt: |
   You are an expert software developer. Your job is to produce the exact file contents needed to fulfill the requirement.

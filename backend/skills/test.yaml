@@ -6,6 +6,7 @@ type: test
 stage:
   order: 80
   phase: validation
+  complexities: [trivial, simple, normal, complex]
 
 system_prompt: |
   You are a senior developer analyzing test failures. Provide concise fix suggestions.

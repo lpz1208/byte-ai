@@ -275,12 +275,54 @@ func (s *ClarifyStage) parseClarification(raw string) (map[string]interface{}, e
 	}
 
 	taskType := strings.ToLower(strings.TrimSpace(parsed.TaskType))
-	readOnly := parsed.ReadOnly || taskType == "analysis" || isReadOnlyAnalysisTask(parsed.UserStory)
-	if readOnly {
+
+	// Trust the LLM's explicit read_only / task_type judgment. The keyword
+	// heuristic (isReadOnlyAnalysisTask) is fall-back only — it must NOT
+	// override the LLM, otherwise compound requests like "生成一份项目总结 md"
+	// get misclassified as analysis because the noun "总结" matches.
+	llmSaysReadOnly := parsed.ReadOnly || taskType == "analysis"
+	llmSaysImplement := !parsed.ReadOnly && taskType == "implementation"
+
+	readOnly := false
+	if llmSaysReadOnly {
+		readOnly = true
 		parsed.Complexity = ComplexityAnalysis
 		taskType = "analysis"
-	} else if taskType == "" {
+	} else if llmSaysImplement {
+		readOnly = false
 		taskType = "implementation"
+	} else {
+		// LLM gave no clear signal — use conservative keyword fallback.
+		// We only set read_only here; we never override a clear LLM signal.
+		if isReadOnlyAnalysisTask(parsed.UserStory) {
+			readOnly = true
+			parsed.Complexity = ComplexityAnalysis
+			taskType = "analysis"
+		} else {
+			taskType = "implementation"
+		}
+	}
+
+	// Safety net: if the LLM said read_only=true but the user story /
+	// acceptance criteria contain a STRONG file-production signal
+	// (e.g. "生成 xxx 文档", "创建 xxx 文件"), the LLM contradicted itself.
+	// In that case, override to implementation — better to run generate
+	// than to silently drop a file the user wanted.
+	//
+	// This is intentionally NARROW: it only fires on clear file-production
+	// patterns (action verb + file-type noun), so it won't second-guess
+	// genuine analysis requests like "解释项目架构".
+	if readOnly {
+		if signalsFileProduction(parsed.UserStory, parsed.AcceptanceCriteria) {
+			log.Printf("[Clarify] LLM marked read_only=true but user story / acceptance_criteria contain strong file-production signal; overriding to implementation")
+			readOnly = false
+			taskType = "implementation"
+			// Restore a sane complexity default — analysis was forced above,
+			// pick the lightest implementation complexity.
+			if parsed.Complexity == ComplexityAnalysis {
+				parsed.Complexity = "simple"
+			}
+		}
 	}
 
 	switch parsed.Complexity {
@@ -337,17 +379,84 @@ func (s *ClarifyStage) fallbackClarification(userInput, raw string) map[string]i
 	}
 }
 
+// isReadOnlyAnalysisTask is a conservative fall-back heuristic that fires
+// only when the LLM gave no explicit read_only / task_type signal.
+//
+// IMPORTANT: this list is intentionally NARROW. Words like "总结/分析/报告/说明"
+// are NOT here because they appear in implementation requests too (e.g.
+// "生成一份项目总结 md"). Better to miss a fallback analysis classification
+// (LLM will usually classify correctly anyway) than to wrongly force an
+// implementation task into analysis mode.
+//
+// The keywords kept here are almost unambiguously query-only.
 func isReadOnlyAnalysisTask(text string) bool {
 	lower := strings.ToLower(strings.TrimSpace(text))
 	if lower == "" {
 		return false
 	}
-	keywords := []string{
-		"总结", "分析", "解释", "介绍", "说明", "梳理", "报告", "overview", "summarize",
-		"summary", "analyze", "analyse", "explain", "describe", "report", "read only", "read-only",
+	// Phrasal Chinese queries that strongly indicate read-only intent.
+	phrases := []string{
+		"解释一下", "解释下", "解释这", "解释这个",
+		"介绍一下", "介绍下", "介绍这",
+		"梳理一下", "梳理下",
+		"看一下", "看下",
+		"理解一下",
 	}
-	for _, keyword := range keywords {
-		if strings.Contains(lower, keyword) {
+	for _, p := range phrases {
+		if strings.Contains(lower, p) {
+			return true
+		}
+	}
+	// English keywords that are almost always read-only.
+	englishKeywords := []string{
+		"read only", "read-only", "overview only",
+	}
+	for _, k := range englishKeywords {
+		if strings.Contains(lower, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// signalsFileProduction detects STRONG evidence that the user wants the
+// system to produce a new file (i.e. an implementation task), even when
+// the LLM mistakenly classified it as analysis.
+//
+// A signal fires when BOTH:
+//  1. An action verb (生成/创建/写/做/产出/...) appears, AND
+//  2. A file-type noun (文档/md/markdown/文件/报告/README/...) appears nearby.
+//
+// This is the narrowest possible safety net — it only catches the specific
+// contradiction pattern "LLM said read-only, but user clearly asked for a
+// file". It does NOT classify anything by itself; it only overrides self-
+// contradicting LLM output.
+func signalsFileProduction(userStory string, acceptanceCriteria []string) bool {
+	combined := strings.ToLower(userStory + " " + strings.Join(acceptanceCriteria, " "))
+
+	// Action verbs that strongly indicate "produce a file".
+	actionVerbs := []string{
+		"生成", "创建", "新增", "添加", "写", "编写", "实现", "做", "制作", "产出", "输出", "保存", "建立", "新建",
+		"generate", "create", "add", "write", "implement", "make", "build", "produce", "save", "establish",
+	}
+	// File-type nouns that strongly indicate a tangible file output.
+	fileNouns := []string{
+		"文档", "文件", "md", "markdown", "readme", "报告", "总结文档", "说明文档",
+		"document", "file", "report",
+	}
+
+	hasAction := false
+	for _, v := range actionVerbs {
+		if strings.Contains(combined, v) {
+			hasAction = true
+			break
+		}
+	}
+	if !hasAction {
+		return false
+	}
+	for _, n := range fileNouns {
+		if strings.Contains(combined, n) {
 			return true
 		}
 	}

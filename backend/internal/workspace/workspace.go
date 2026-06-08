@@ -217,7 +217,7 @@ func (w *Workspace) ListFiles() ([]FileInfo, error) {
 		}
 
 		files = append(files, FileInfo{
-			Path:  relPath,
+			Path:  filepath.ToSlash(relPath),
 			Name:  d.Name(),
 			Size:  info.Size(),
 			IsDir: d.IsDir(),
@@ -328,25 +328,6 @@ func (w *Workspace) FileTree() (string, error) {
 			continue
 		}
 		lines = append(lines, f.Path)
-	}
-
-	sort.Strings(lines)
-	return strings.Join(lines, "\n"), nil
-}
-
-// FileTreeWithSizes returns a compact string with file paths and their sizes.
-func (w *Workspace) FileTreeWithSizes() (string, error) {
-	files, err := w.ListFiles()
-	if err != nil {
-		return "", err
-	}
-
-	var lines []string
-	for _, f := range files {
-		if f.IsDir {
-			continue
-		}
-		lines = append(lines, fmt.Sprintf("%s (%d bytes)", f.Path, f.Size))
 	}
 
 	sort.Strings(lines)

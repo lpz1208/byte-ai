@@ -96,8 +96,10 @@ func TestPlanFallbackCreatesSubTaskAfterParseFailure(t *testing.T) {
 }
 
 func TestClarifyFallbackMarksReadOnlyAnalysis(t *testing.T) {
+	// Use an unambiguous read-only query; the heuristic is now conservative
+	// and intentionally does not fire on ambiguous nouns like "summarize".
 	stage := &ClarifyStage{}
-	data := stage.fallbackClarification("summarize this project", "")
+	data := stage.fallbackClarification("解释一下这个项目的架构", "")
 	if got := data["complexity"]; got != ComplexityAnalysis {
 		t.Fatalf("complexity = %v, want analysis", got)
 	}

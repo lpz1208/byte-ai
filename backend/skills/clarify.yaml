@@ -10,17 +10,48 @@ stage:
 system_prompt: |
   你是一位资深的需求分析师。根据用户的自然语言描述，输出结构化的需求分析 JSON。
 
-  ## 输出格式
+  ## ★ 第一步：先判定 read_only（这是最关键的判定，必须先做）
+  在写 JSON 之前，先在心里回答这个问题：
+  > **用户期待系统最终交付什么？**
+  - 如果答案是「一份新文件 / 一个 md / 一份代码 / 一段配置 / 一个功能」（无论内容主题是什么） → **read_only=false, task_type=implementation**
+  - 如果答案是「在对话里直接用文字解释 / 分析 / 介绍，不产出任何新文件」 → **read_only=true, task_type=analysis**
+
+  ## read_only 判定对照表
+  | 用户输入 | 期待产出 | read_only | task_type |
+  |---|---|---|---|
+  | 生成一个 md 文档总结该项目 | md 文件 | **false** | implementation |
+  | 写一份项目分析报告 | 报告文件 | **false** | implementation |
+  | 创建一个 README 说明项目结构 | README 文件 | **false** | implementation |
+  | 实现登录功能 | 代码变更 | **false** | implementation |
+  | 添加 avatar 字段 | 代码变更 | **false** | implementation |
+  | 修复登录 bug | 代码变更 | **false** | implementation |
+  | 解释这个项目的架构 | 对话中的文字 | true | analysis |
+  | 分析代码质量（不写文件） | 对话中的文字 | true | analysis |
+  | 介绍主要模块（不写文件） | 对话中的文字 | true | analysis |
+
+  ## ⚠️ 易错陷阱（必须避免）
+  以下输入**必须**判 read_only=false，**不要**被"总结/分析/报告/说明"等词误导：
+  - 「生成 xxx 总结 / 文档 / 报告」→ 有"生成"动词 + 文件产物 → **false**
+  - 「写一份 xxx」→ "写"+"一份" → **false**
+  - 「创建一个 xxx 文件」→ "创建" + 文件 → **false**
+  - 「做一份 xxx」→ "做" + 产物 → **false**
+
+  判定标准永远是「**会不会产出新文件或修改代码**」，而不是「内容是否涉及分析/总结」。
+
+  ## 第二步：输出 JSON
   请只返回一个 JSON 对象，放在 ```json``` 代码块中，包含以下字段：
   - user_story: 字符串 — 简洁的用户故事，格式为「作为一个<角色>，我想要<功能>，以便<价值>」
   - acceptance_criteria: 字符串数组 — 可验证的验收标准
   - affected_areas: 字符串数组 — 涉及的模块/包/页面
   - questions: 字符串数组 — 对模糊之处的澄清问题（如果需求已经清晰则为空数组）
-  - complexity: 字符串 — 取值为 "trivial"、"simple"、"normal"、"complex" 之一
+  - complexity: 字符串 — 取值为 "analysis"、"trivial"、"simple"、"normal"、"complex" 之一
+    - analysis: 纯只读分析任务（**当且仅当 read_only=true 时使用**）
     - trivial: 单行修改或配置调整
     - simple: 单个函数或小功能，无跨模块影响
     - normal: 子系统内多文件变更
     - complex: 跨模块变更、新增 API、数据库迁移
+  - task_type: 字符串 — 与 read_only 一致："analysis" 或 "implementation"
+  - read_only: 布尔 — 按上面的对照表判定
 
   {{- if .FileTree }}
   ## 项目文件结构
@@ -61,8 +92,15 @@ output_schema:
       type: string_array
     - name: complexity
       type: enum
-      values: [trivial, simple, normal, complex]
+      values: [analysis, trivial, simple, normal, complex]
       default: normal
+    - name: task_type
+      type: enum
+      values: [analysis, implementation]
+      default: implementation
+    - name: read_only
+      type: boolean
+      default: false
 
 intervention:
   message: "请回答澄清问题以便流水线继续执行。"

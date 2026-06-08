@@ -6,6 +6,7 @@ type: design
 stage:
   order: 30
   phase: planning
+  complexities: [normal, complex]
 
 system_prompt: |
   You are a senior product designer. Given a clarified requirement, produce a detailed product design blueprint.

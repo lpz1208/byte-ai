@@ -156,7 +156,10 @@ type ReplayEvent struct {
 
 // NewPipelineState creates a new PipelineState with sensible defaults.
 // activeStages determines the ordered list of stages for this pipeline;
-// if empty, defaults to all registered stages sorted by skill YAML order.
+// if empty, defaults to all registered stages in canonical order
+// (stageOrderMap). When a skill registry is available at the call site,
+// prefer passing the result of StageNamesFromRegistry(reg) explicitly so
+// the YAML `order` metadata is honored.
 func NewPipelineState(input, workspaceID string, activeStages ...[]string) *PipelineState {
 	now := time.Now()
 	stages := StageNames()
@@ -196,10 +199,12 @@ func StageMetas(skills ...*skill.Registry) []StageMeta {
 	return out
 }
 
-// StageNames returns the ordered list of all stage names from registered factories.
-// Uses skill YAML ordering when available.
+// StageNames returns the ordered list of all stage names from registered
+// factories in canonical order (stageOrderMap). Stages not in the map are
+// appended at the end in alphabetical order. Callers needing skill-YAML
+// ordering should use StageNamesFromRegistry(reg) instead.
 func StageNames() []string {
-	return RegisteredStageNamesSorted(nil)
+	return ReorderStagesByCanonical(RegisteredStageNames())
 }
 
 // StageNamesFromRegistry returns stage names ordered by skill YAML metadata.
@@ -281,4 +286,75 @@ func EnsureStageOrder(names []string) {
 		}
 		return names[i] < names[j]
 	})
+}
+
+// ReorderStagesByCanonical returns a new slice containing the same stages as
+// `names` but sorted by the canonical stageOrderMap. Stages not in the map
+// are appended at the end in alphabetical order. The input slice is not
+// modified.
+//
+// Use this when no skill registry is available; otherwise prefer
+// ReorderStagesByRegistry which honors YAML `order` metadata.
+func ReorderStagesByCanonical(names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	out := make([]string, len(names))
+	copy(out, names)
+	EnsureStageOrder(out)
+	return out
+}
+
+// ReorderStagesByRegistry reorders `names` to match the canonical order
+// defined by the skill registry's YAML `order` field. Stages present in
+// `names` but missing from the registry are appended at the end in input
+// order. Stages in the registry but not in `names` are excluded. Returns a
+// new slice; the input is not modified.
+//
+// When `reg` is nil or returns no ordered names, falls back to
+// ReorderStagesByCanonical.
+func ReorderStagesByRegistry(names []string, reg *skill.Registry) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	ordered := RegisteredStageNamesSorted(reg)
+	if len(ordered) == 0 {
+		return ReorderStagesByCanonical(names)
+	}
+	inNames := make(map[string]bool, len(names))
+	for _, n := range names {
+		inNames[n] = true
+	}
+	out := make([]string, 0, len(names))
+	seen := make(map[string]bool, len(names))
+	for _, n := range ordered {
+		if inNames[n] {
+			out = append(out, n)
+			seen[n] = true
+		}
+	}
+	// Append any stages not represented in the registry, in their original
+	// input order, so we never silently drop a registered stage.
+	for _, n := range names {
+		if !seen[n] {
+			out = append(out, n)
+			seen[n] = true
+		}
+	}
+	return out
+}
+
+// EqualStringSlices reports whether two string slices have the same length
+// and the same elements in the same order. Used to decide whether stage
+// list mutations need to be persisted.
+func EqualStringSlices(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
