@@ -36,6 +36,15 @@ system_prompt: |
   {{- end }}
   ## 输出格式
   对于每个文件，请严格按照以下格式输出：
+  {{- if .Constraints }}
+  ## Hard constraints
+  These constraints are mandatory and must not be violated:
+  {{ range .Constraints }}
+  - {{ . }}
+  {{- end }}
+  If "frontend_only" or "no_backend_changes" is present, do not generate backend, database, migration, model, controller, route, or API files.
+
+  {{- end }}
   <<<FILE: path/to/file.ext>>>
   // 完整的文件内容写在这里
   <<<ENDFILE>>>

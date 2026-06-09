@@ -226,6 +226,18 @@ func MigratePipelinesFromFiles(db *sql.DB, dir string) (int, error) {
 	if err != nil {
 		return 0, nil
 	}
+	if len(states) == 0 {
+		return 0, nil
+	}
+
+	// The DB is authoritative. Only import on the genuine first migration (DB
+	// still empty); otherwise the legacy files are a stale snapshot and importing
+	// them would resurrect pipelines the user already deleted.
+	var dbCount int
+	_ = db.QueryRow("SELECT COUNT(*) FROM pipelines").Scan(&dbCount)
+	if dbCount > 0 {
+		return 0, nil
+	}
 
 	count := 0
 	for _, state := range states {

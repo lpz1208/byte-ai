@@ -2,11 +2,15 @@ package orchestrator
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/super-individual/backend/internal/config"
 	"github.com/super-individual/backend/internal/pipeline"
+	"github.com/super-individual/backend/internal/sandbox"
+	"github.com/super-individual/backend/internal/workspace"
 )
 
 func TestBuildStageDataKeepsTestPassedBoolAndAddsCounts(t *testing.T) {
@@ -32,6 +36,33 @@ func TestBuildStageDataKeepsTestPassedBoolAndAddsCounts(t *testing.T) {
 	}
 	if got := data["test_failed_count"]; got != 0 {
 		t.Fatalf("test_failed_count = %#v, want 0", got)
+	}
+}
+
+func TestBuildStageDataMergesInStageOrder(t *testing.T) {
+	data := buildStageData(map[string]*pipeline.StageOutput{
+		"plan": {
+			Data: map[string]interface{}{
+				"file_paths": []string{"backend/models/article.js"},
+			},
+		},
+		"locate": {
+			Data: map[string]interface{}{
+				"file_paths": []string{"frontend/src/routes/Article/Article.jsx"},
+			},
+		},
+		"develop": {
+			Data: map[string]interface{}{
+				"success_files": []string{"frontend/src/routes/Article/Article.jsx"},
+			},
+		},
+	})
+
+	if got := pipeline.ExtractStringSlice(data, "file_paths"); len(got) != 1 || got[0] != "frontend/src/routes/Article/Article.jsx" {
+		t.Fatalf("file_paths = %v, want locate output", got)
+	}
+	if got := pipeline.ExtractStringSlice(data, "success_files"); len(got) != 1 || got[0] != "frontend/src/routes/Article/Article.jsx" {
+		t.Fatalf("success_files = %v, want develop output", got)
 	}
 }
 
@@ -78,6 +109,104 @@ func TestResumeDeployApprovalKeepsExistingOutput(t *testing.T) {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestSyncFilesToWorkspaceIgnoresGenerateOnlyPaths(t *testing.T) {
+	targetDir := t.TempDir()
+	path := filepath.Join(targetDir, "frontend", "src", "routes", "Article", "Article.jsx")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("target\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sandboxMgr, err := sandbox.New(targetDir, filepath.Join(t.TempDir(), "sandboxes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := pipeline.NewPipelineState("change article", "")
+	if _, err := sandboxMgr.CreateFrom(state.ID, targetDir); err != nil {
+		t.Fatal(err)
+	}
+	sandboxWS, err := sandboxMgr.Get(state.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sandboxWS.WriteFile("frontend/src/routes/Article/Article.jsx", []byte("sandbox generated\n")); err != nil {
+		t.Fatal(err)
+	}
+	targetWS, err := workspace.New(targetDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orch := &Orchestrator{
+		ws:         targetWS,
+		sandboxMgr: sandboxMgr,
+	}
+	state.StageOutputs["generate"] = &pipeline.StageOutput{
+		FilesModified: []string{"frontend/src/routes/Article/Article.jsx"},
+	}
+
+	if err := orch.syncFilesToWorkspace(state); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "target\n" {
+		t.Fatalf("generate-only path was synced to target: %q", content)
+	}
+}
+
+func TestSyncFilesToWorkspaceCopiesDevelopFiles(t *testing.T) {
+	targetDir := t.TempDir()
+	path := filepath.Join(targetDir, "frontend", "src", "routes", "Article", "Article.jsx")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("target\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sandboxMgr, err := sandbox.New(targetDir, filepath.Join(t.TempDir(), "sandboxes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := pipeline.NewPipelineState("change article", "")
+	if _, err := sandboxMgr.CreateFrom(state.ID, targetDir); err != nil {
+		t.Fatal(err)
+	}
+	sandboxWS, err := sandboxMgr.Get(state.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sandboxWS.WriteFile("frontend/src/routes/Article/Article.jsx", []byte("sandbox developed\n")); err != nil {
+		t.Fatal(err)
+	}
+	targetWS, err := workspace.New(targetDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orch := &Orchestrator{
+		ws:         targetWS,
+		sandboxMgr: sandboxMgr,
+	}
+	state.StageOutputs["develop"] = &pipeline.StageOutput{
+		FilesModified: []string{"frontend/src/routes/Article/Article.jsx"},
+	}
+
+	if err := orch.syncFilesToWorkspace(state); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "sandbox developed\n" {
+		t.Fatalf("develop path was not synced to target: %q", content)
 	}
 }
 

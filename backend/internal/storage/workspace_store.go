@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -109,6 +111,14 @@ func (s *WorkspaceDBStore) Delete(id string) {
 
 // MigrateWorkspacesFromJSON performs a one-time import of existing workspaces.json
 // into the SQLite database.
+//
+// The DB is the authoritative store; the legacy workspaces.json is a frozen
+// snapshot that WorkspaceDBStore never writes. Re-importing it on every startup
+// resurrects workspaces the user already deleted (the DB row was removed, but
+// the JSON entry lingered). So: import only on the genuine first migration (DB
+// still has no workspaces); once the DB is populated, treat the legacy file as
+// stale and retire it (delete it) without importing — otherwise deleted
+// workspaces reappear on every restart.
 func MigrateWorkspacesFromJSON(db *sql.DB, dataDir string) (int, error) {
 	// Use old file-based manager to load data.
 	oldMgr := wsmanager.NewManager(dataDir)
@@ -117,25 +127,38 @@ func MigrateWorkspacesFromJSON(db *sql.DB, dataDir string) (int, error) {
 		return 0, nil
 	}
 
+	var dbCount int
+	_ = db.QueryRow("SELECT COUNT(*) FROM workspaces").Scan(&dbCount)
+
 	count := 0
-	for _, w := range list {
-		if w == nil {
-			continue
+	if dbCount == 0 {
+		// Genuine first migration: DB is empty, import the legacy snapshot.
+		for _, w := range list {
+			if w == nil {
+				continue
+			}
+			var existing string
+			err := db.QueryRow("SELECT id FROM workspaces WHERE id = ?", w.ID).Scan(&existing)
+			if err == nil {
+				continue
+			}
+			_, err = db.Exec(
+				"INSERT INTO workspaces (id, name, path, created_at) VALUES (?, ?, ?, ?)",
+				w.ID, w.Name, w.Path, w.CreatedAt,
+			)
+			if err != nil {
+				continue
+			}
+			count++
 		}
-		// Check if already exists.
-		var existing string
-		err := db.QueryRow("SELECT id FROM workspaces WHERE id = ?", w.ID).Scan(&existing)
-		if err == nil {
-			continue
-		}
-		_, err = db.Exec(
-			"INSERT INTO workspaces (id, name, path, created_at) VALUES (?, ?, ?, ?)",
-			w.ID, w.Name, w.Path, w.CreatedAt,
-		)
-		if err != nil {
-			continue
-		}
-		count++
+	}
+
+	// Retire the legacy file in all cases. On the first migration its contents
+	// are now in the DB; on later runs the DB is authoritative and the file is a
+	// stale snapshot whose entries (including user-deleted ones) must not be
+	// re-imported. Removing it ensures deleted workspaces stay deleted.
+	if err := os.Remove(filepath.Join(dataDir, "workspaces.json")); err != nil && !os.IsNotExist(err) {
+		log.Printf("[WorkspaceDBStore] could not retire legacy workspaces.json: %v", err)
 	}
 
 	return count, nil

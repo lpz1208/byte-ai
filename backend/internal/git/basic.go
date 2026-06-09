@@ -421,6 +421,17 @@ func (c *Client) Show(ctx context.Context, ref string) (string, error) {
 	return c.runCombined(ctx, "show", ref)
 }
 
+// ShowBlob returns the content of a path as it exists in the given ref
+// (e.g. "HEAD"), i.e. the committed baseline — not the working-tree state.
+// It is used to recover a file's pre-change original even after develop has
+// written the modified content to the working tree. An error is returned when
+// the path is not tracked in the ref (a brand-new file); callers typically
+// treat that as "no baseline".
+func (c *Client) ShowBlob(ctx context.Context, ref, path string) (string, error) {
+	out, _, err := c.run(ctx, "show", ref+":"+path)
+	return out, err
+}
+
 // CurrentBranch returns the name of the current branch.
 func (c *Client) CurrentBranch(ctx context.Context) (string, error) {
 	out, err := c.runCombined(ctx, "rev-parse", "--abbrev-ref", "HEAD")

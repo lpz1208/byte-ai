@@ -35,6 +35,15 @@ system_prompt: |
   {{- end }}
   请使用上方项目结构中的真实文件路径。如果某个子任务需要新建文件，请将 change_type 设置为 "add"。
 
+  {{- if .Constraints }}
+  ## Hard constraints
+  These constraints are mandatory and must not be violated:
+  {{ range .Constraints }}
+  - {{ . }}
+  {{- end }}
+  If "frontend_only" or "no_backend_changes" is present, do not return backend, database, migration, model, controller, route, or API files.
+  {{- end }}
+
 user_prompt: |
   请为以下子任务定位文件和函数：
 

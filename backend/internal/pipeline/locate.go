@@ -61,6 +61,8 @@ func (s *LocateStage) Process(ctx context.Context, input *StageInput) (*StageOut
 
 	// Extract sub-tasks from plan stage
 	subTasks := ExtractSubTaskMaps(input.StageData)
+	constraints := mergeConstraints(ExtractStringSlice(input.StageData, "constraints"), inferHardConstraints(input.UserInput, ExtractString(input.StageData, "user_story"), strings.Join(ExtractStringSlice(input.StageData, "acceptance_criteria"), "\n")))
+	subTasks = filterSubTasksByConstraints(subTasks, constraints)
 	if len(subTasks) == 0 {
 		return nil, fmt.Errorf("locate: no sub-tasks found in plan data")
 	}
@@ -83,13 +85,14 @@ func (s *LocateStage) Process(ctx context.Context, input *StageInput) (*StageOut
 
 	// Read relevant file contents for context
 	filePaths := ExtractStringSlice(input.StageData, "file_paths")
+	filePaths = filterPathsByConstraints(filePaths, constraints)
 	fileContents := make(map[string]string)
 	if ws != nil && len(filePaths) > 0 {
 		fileContents = ReadOriginalFiles(ws, filePaths, 20480)
 		log.Printf("[Locate] loaded %d candidate files", len(fileContents))
 	}
 
-	systemPrompt, prompt, err := s.renderPrompts(subTasks, fileTree, fileContents, input)
+	systemPrompt, prompt, err := s.renderPrompts(subTasks, fileTree, fileContents, constraints, input)
 	if err != nil {
 		log.Printf("[Locate] prompt render failed: %v", err)
 		return nil, fmt.Errorf("locate: render prompts: %w", err)
@@ -112,6 +115,7 @@ func (s *LocateStage) Process(ctx context.Context, input *StageInput) (*StageOut
 	if err != nil {
 		return nil, fmt.Errorf("locate: parse response: %w", err)
 	}
+	locations = filterLocationsByConstraints(locations, constraints)
 	allFiles := s.collectFiles(locations)
 	if len(allFiles) == 0 {
 		return nil, fmt.Errorf("locate: no concrete file paths produced")
@@ -120,7 +124,7 @@ func (s *LocateStage) Process(ctx context.Context, input *StageInput) (*StageOut
 
 	log.Printf("[Locate] ====== locate stage complete: locations=%d, files=%d ======", len(locations), len(allFiles))
 
-	data := map[string]interface{}{"locations": locationMaps, "file_paths": allFiles}
+	data := map[string]interface{}{"locations": locationMaps, "file_paths": allFiles, "constraints": constraints}
 	data = AttachModelMetrics(data, s.einoModel)
 	return &StageOutput{
 		Result:              fmt.Sprintf("已定位 %d 处修改，涉及 %d 个文件", len(locations), len(allFiles)),
@@ -175,7 +179,7 @@ func flexToEntry(f locateEntryFlexible) locateEntry {
 }
 
 // renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
-func (s *LocateStage) renderPrompts(subTasks []map[string]interface{}, fileTree string, fileContents map[string]string, input *StageInput) (string, string, error) {
+func (s *LocateStage) renderPrompts(subTasks []map[string]interface{}, fileTree string, fileContents map[string]string, constraints []string, input *StageInput) (string, string, error) {
 	if s.skill == nil {
 		return "", "", fmt.Errorf("locate stage requires skill YAML (no hardcoded fallback)")
 	}
@@ -183,6 +187,7 @@ func (s *LocateStage) renderPrompts(subTasks []map[string]interface{}, fileTree 
 		"SubTasks":          subTasks,
 		"FileTree":          truncateFileTree(fileTree, s.cfg.Context.FileTreeMax),
 		"FileContents":      fileContents,
+		"Constraints":       constraints,
 		"CompactionContext": ExtractString(input.StageData, "_compaction_context"),
 	}
 	sys, err := s.skill.RenderSystemPrompt(data)
@@ -194,6 +199,19 @@ func (s *LocateStage) renderPrompts(subTasks []map[string]interface{}, fileTree 
 		return "", "", err
 	}
 	return sys, usr, nil
+}
+
+func filterLocationsByConstraints(locations []locateEntry, constraints []string) []locateEntry {
+	if len(locations) == 0 || len(constraints) == 0 {
+		return locations
+	}
+	out := make([]locateEntry, 0, len(locations))
+	for _, loc := range locations {
+		if pathAllowedByConstraints(loc.FilePath, constraints) {
+			out = append(out, loc)
+		}
+	}
+	return out
 }
 
 func (s *LocateStage) extractSubTasks(data map[string]interface{}) []map[string]interface{} {

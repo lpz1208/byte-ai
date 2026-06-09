@@ -12,6 +12,11 @@ model:
   model: "glm-4.7"
   max_tokens: 16384
   temperature: 0.2
+  # HTTP timeouts in seconds (0 = client default: 600s request / 240s header).
+  # GLM-4.x is a reasoning model: keep header_timeout generous, especially for
+  # non-streaming stages whose headers only arrive after the full response.
+  request_timeout: 600
+  header_timeout: 240
 
 storage:
   pipeline_dir: "./data/pipelines"

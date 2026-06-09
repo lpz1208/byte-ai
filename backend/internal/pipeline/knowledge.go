@@ -106,9 +106,9 @@ func (s *KnowledgeStage) extractPatterns(data map[string]interface{}) *knowledge
 	p.SubTaskCount = len(subTasks)
 
 	// Files modified
-	p.FilesModified = ExtractStringSlice(data, "file_paths")
+	p.FilesModified = ExtractStringSlice(data, "success_files")
 	if len(p.FilesModified) == 0 {
-		p.FilesModified = ExtractStringSlice(data, "success_files")
+		p.FilesModified = ExtractStringSlice(data, "staged_files")
 	}
 
 	// Solution pattern: plan -> locate mapping

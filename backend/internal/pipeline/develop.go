@@ -64,27 +64,40 @@ func (s *DevelopStage) Process(ctx context.Context, input *StageInput) (*StageOu
 	var successFiles []string
 	var failureFiles []string
 	var errorMessages []string
+	constraints := ExtractStringSlice(input.StageData, "constraints")
 
-	if input.UseAgent {
+	usedAgent := stageUsedAgent(input)
+
+	if usedAgent {
 		// ── Agent mode: files already written by tools, only format ──
-		agentWritten := extractAgentWrittenFiles(input.StageData)
+		agentWritten := filterPathsByConstraints(extractAgentWrittenFiles(input.StageData), constraints)
 		if len(agentWritten) > 0 {
 			log.Printf("[Develop] Agent mode: formatting %d tool-written files", len(agentWritten))
 			for _, path := range agentWritten {
 				absPath := getAbsPath(ws, path)
 				format.File(absPath)
+				if err := verifyWorkspaceFile(ws, path); err != nil {
+					failureFiles = append(failureFiles, path)
+					errorMessages = append(errorMessages, fmt.Sprintf("%s: %v", path, err))
+					continue
+				}
 				successFiles = append(successFiles, path)
 			}
 		} else {
 			// Fallback: if agent_written_files is empty, fall through to
 			// extracting from generated_files (agent may have produced text output).
 			log.Printf("[Develop] Agent mode: no agent_written_files, checking generated_files")
-			generatedFiles := s.extractGeneratedFiles(input.StageData)
+			generatedFiles := filterGeneratedFilesByConstraints(s.extractGeneratedFiles(input.StageData), constraints)
 			for path, content := range generatedFiles {
 				if strings.TrimSpace(content) == "" {
 					continue
 				}
 				if err := ws.WriteFile(path, []byte(content)); err != nil {
+					failureFiles = append(failureFiles, path)
+					errorMessages = append(errorMessages, fmt.Sprintf("%s: %v", path, err))
+					continue
+				}
+				if err := verifyWorkspaceFile(ws, path); err != nil {
 					failureFiles = append(failureFiles, path)
 					errorMessages = append(errorMessages, fmt.Sprintf("%s: %v", path, err))
 					continue
@@ -97,7 +110,7 @@ func (s *DevelopStage) Process(ctx context.Context, input *StageInput) (*StageOu
 		}
 	} else {
 		// ── Standard mode: write generated_files from generate stage ──
-		generatedFiles := s.extractGeneratedFiles(input.StageData)
+		generatedFiles := filterGeneratedFilesByConstraints(s.extractGeneratedFiles(input.StageData), constraints)
 		if len(generatedFiles) == 0 {
 			return nil, fmt.Errorf("develop: no generated files found in stage data")
 		}
@@ -122,6 +135,11 @@ func (s *DevelopStage) Process(ctx context.Context, input *StageInput) (*StageOu
 						continue
 					}
 				}
+				if err := verifyWorkspaceFile(ws, path); err != nil {
+					failureFiles = append(failureFiles, path)
+					errorMessages = append(errorMessages, fmt.Sprintf("%s: %v", path, err))
+					continue
+				}
 				successFiles = append(successFiles, path)
 				continue
 			}
@@ -130,6 +148,12 @@ func (s *DevelopStage) Process(ctx context.Context, input *StageInput) (*StageOu
 				failureFiles = append(failureFiles, path)
 				errorMessages = append(errorMessages, fmt.Sprintf("%s: %v", path, err))
 				log.Printf("[Develop] write failed: %s (%v)", path, err)
+				continue
+			}
+			if err := verifyWorkspaceFile(ws, path); err != nil {
+				failureFiles = append(failureFiles, path)
+				errorMessages = append(errorMessages, fmt.Sprintf("%s: %v", path, err))
+				log.Printf("[Develop] write verification failed: %s (%v)", path, err)
 				continue
 			}
 			successFiles = append(successFiles, path)
@@ -147,7 +171,7 @@ func (s *DevelopStage) Process(ctx context.Context, input *StageInput) (*StageOu
 	if len(failureFiles) > 0 {
 		result += fmt.Sprintf(" (%d failed)", len(failureFiles))
 	}
-	if input.UseAgent {
+	if usedAgent {
 		result += " (Agent mode: formatted tool-written files)"
 	}
 
@@ -161,6 +185,7 @@ func (s *DevelopStage) Process(ctx context.Context, input *StageInput) (*StageOu
 		"success_files": successFiles,
 		"failure_files": failureFiles,
 		"errors":        errorMessages,
+		"constraints":   constraints,
 	}
 
 	log.Printf("[Develop] ====== develop stage complete: success=%d failed=%d ======", len(successFiles), len(failureFiles))
@@ -169,9 +194,34 @@ func (s *DevelopStage) Process(ctx context.Context, input *StageInput) (*StageOu
 		Result:              result,
 		Data:                data,
 		Confidence:          confidence,
-		RequiresHumanReview: false,
+		RequiresHumanReview: len(failureFiles) > 0 || len(successFiles) == 0,
 		FilesModified:       successFiles,
 	}, nil
+}
+
+func stageUsedAgent(input *StageInput) bool {
+	if input == nil {
+		return false
+	}
+	if input.StageData != nil {
+		if used, ok := input.StageData["used_agent"].(bool); ok {
+			return used
+		}
+		if mode, ok := input.StageData["generation_mode"].(string); ok {
+			return strings.EqualFold(mode, "agent")
+		}
+	}
+	return input.UseAgent
+}
+
+func verifyWorkspaceFile(ws *workspace.Workspace, path string) error {
+	if ws == nil {
+		return fmt.Errorf("workspace is nil")
+	}
+	if _, err := ws.ReadFile(path); err != nil {
+		return fmt.Errorf("write verification failed: %w", err)
+	}
+	return nil
 }
 
 // extractAgentWrittenFiles returns the list of files written by the Agent's
@@ -217,7 +267,7 @@ func (s *DevelopStage) extractGeneratedFilesFromKey(data map[string]interface{},
 	}
 	switch v := raw.(type) {
 	case map[string]string:
-		return v
+		return sanitizeGeneratedFileMap(v)
 	case map[string]interface{}:
 		result := make(map[string]string, len(v))
 		for k, val := range v {
@@ -225,10 +275,25 @@ func (s *DevelopStage) extractGeneratedFilesFromKey(data map[string]interface{},
 				result[k] = str
 			}
 		}
-		return result
+		return sanitizeGeneratedFileMap(result)
 	default:
 		return nil
 	}
+}
+
+func sanitizeGeneratedFileMap(files map[string]string) map[string]string {
+	if len(files) == 0 {
+		return files
+	}
+	result := make(map[string]string, len(files))
+	for path, content := range files {
+		cleanPath, ok := normalizeGeneratedPath(path)
+		if !ok {
+			continue
+		}
+		result[cleanPath] = content
+	}
+	return result
 }
 
 func isDiffContent(content string) bool {

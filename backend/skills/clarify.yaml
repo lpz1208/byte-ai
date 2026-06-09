@@ -53,6 +53,8 @@ system_prompt: |
   - task_type: 字符串 — 与 read_only 一致："analysis" 或 "implementation"
   - read_only: 布尔 — 按上面的对照表判定
 
+  - constraints: string array. Preserve hard user constraints. If the user says frontend only / no backend changes / mock or fake data only, include any of: "frontend_only", "no_backend_changes", "mock_data_only".
+
   {{- if .FileTree }}
   ## 项目文件结构
   ```
@@ -101,6 +103,8 @@ output_schema:
     - name: read_only
       type: boolean
       default: false
+    - name: constraints
+      type: string_array
 
 intervention:
   message: "请回答澄清问题以便流水线继续执行。"

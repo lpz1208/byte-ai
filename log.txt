@@ -1,0 +1,368 @@
+[GIN] 2026/06/09 - 18:48:22 | 200 |            0s |             ::1 | GET      "/healthz"
+[GIN] 2026/06/09 - 18:48:24 | 200 |            0s |             ::1 | GET      "/healthz"
+[GIN] 2026/06/09 - 18:48:24 | 200 |       666.8µs |             ::1 | GET      "/healthz"
+[GIN] 2026/06/09 - 18:48:25 | 200 |       852.7µs |             ::1 | GET      "/api/workspace/list"
+[GIN] 2026/06/09 - 18:48:25 | 200 |      1.0418ms |             ::1 | GET      "/api/pipeline/list?workspace_id=ws-1"
+2026/06/09 18:48:40 [Pipeline] Starting: workspace=ws-1 input="在文章正文下方显示“本文共 XXX 字，预计阅读 X 分钟”，前端基于 Article.body 计算"
+2026/06/09 18:48:40 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=0 cost=$0.0000 duration=0ms
+2026/06/09 18:48:41 [Orchestrator] event: type=pipeline_start, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=
+2026/06/09 18:48:41 [Pipeline] Started: id=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3
+2026/06/09 18:48:41 [Orchestrator] ====== pipeline run start ======
+[GIN] 2026/06/09 - 18:48:41 | 200 |    203.4237ms |             ::1 | POST     "/api/pipeline/start"
+2026/06/09 18:48:41 [Orchestrator] Pipeline ID: bf2718c8-a13f-4a56-a9a9-fb408f7da2b3
+2026/06/09 18:48:41 [Orchestrator] user input: 在文章正文下方显示“本文共 XXX 字，预计阅读 X 分钟”，前端基于 Article.body 计算
+2026/06/09 18:48:41 [Orchestrator] active stages: [coordinate clarify design plan locate generate develop test review deploy knowledge]
+2026/06/09 18:48:41 [Orchestrator] starting from stage index 0 of 11
+2026/06/09 18:48:41 [Orchestrator] ====== stage [1/11]: coordinate start ======
+2026/06/09 18:48:41 [Router] SSE stream request: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3
+2026/06/09 18:48:41 [Orchestrator] using sandbox workspace: C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3
+2026/06/09 18:48:41 [Orchestrator] workspace coordination context: 0 chars
+[GIN] 2026/06/09 - 18:48:41 | 200 |       357.3µs |             ::1 | GET      "/api/pipeline/status/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:48:41 | 200 |      1.9948ms |             ::1 | GET      "/api/pipeline/list?workspace_id=ws-1"
+[GIN] 2026/06/09 - 18:48:41 | 200 |       537.2µs |             ::1 | GET      "/api/pipeline/status/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:48:41 | 200 |            0s |             ::1 | GET      "/api/pipeline/status/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:48:41 | 200 |            0s |             ::1 | GET      "/api/metrics/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:48:41 | 200 |            0s |             ::1 | GET      "/api/pipeline/diffs/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:48:41 | 200 |            0s |             ::1 | GET      "/api/metrics/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:48:41 | 200 |            0s |             ::1 | GET      "/api/pipeline/diffs/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:48:41 | 200 |      11.363ms |             ::1 | GET      "/api/knowledge/recall/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:48:41 | 200 |     10.8266ms |             ::1 | GET      "/api/reports/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:48:41 | 200 |      9.7511ms |             ::1 | GET      "/api/knowledge/recall/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:48:41 | 200 |     10.2697ms |             ::1 | GET      "/api/reports/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+2026/06/09 18:48:41 [Orchestrator] stage input ready: working_dir=C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, prev_stages=0
+2026/06/09 18:48:41 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=0 cost=$0.0000 duration=0ms
+2026/06/09 18:48:41 [Orchestrator] event: type=stage_start, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=coordinate
+2026/06/09 18:48:41 [Orchestrator] stage coordinate: calling Process()
+2026/06/09 18:48:41 [Coordinate] ====== 工作空间协调阶段开始 ======
+2026/06/09 18:48:41 [Coordinate] 文件树获取成功: 4096 字符
+[GIN] 2026/06/09 - 18:48:41 | 200 |    366.4561ms |             ::1 | GET      "/api/crossstack/facts/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:48:41 | 200 |    376.0997ms |             ::1 | GET      "/api/crossstack/facts/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+2026/06/09 18:48:41 [Coordinate] 项目上下文读取完成: 102815 字符
+2026/06/09 18:48:41 [Coordinate] ====== 工作空间协调阶段完成 ======
+2026/06/09 18:48:41 [Orchestrator] stage coordinate completed (elapsed 539.5108ms): result=工作空间协调完成。输入: 在文章正文下方显示“本文共 XXX 字，预计阅读..., confidence=1.00
+2026/06/09 18:48:41 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=0 cost=$0.0000 duration=539ms
+2026/06/09 18:48:41 [Orchestrator] event: type=stage_complete, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=coordinate
+2026/06/09 18:48:41 [Orchestrator] ====== stage [2/11]: clarify start ======
+2026/06/09 18:48:41 [Orchestrator] using sandbox workspace: C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3
+2026/06/09 18:48:41 [Orchestrator] stage input ready: working_dir=C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, prev_stages=1
+2026/06/09 18:48:41 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=0 cost=$0.0000 duration=539ms
+2026/06/09 18:48:41 [Orchestrator] event: type=stage_start, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=clarify
+2026/06/09 18:48:41 [Orchestrator] stage clarify: calling Process()
+2026/06/09 18:48:41 [Clarify] ====== clarify stage start ======
+2026/06/09 18:48:41 [Clarify] user input: 在文章正文下方显示“本文共 XXX 字，预计阅读 X 分钟”，前端基于 Article.body 计算
+2026/06/09 18:48:41 [Clarify] file tree loaded: 6036 chars
+2026/06/09 18:48:41 [Clarify] Skipping package-lock.json: too large (168101 bytes)
+2026/06/09 18:48:41 [Clarify] Read 3 key files for context: [README.md package.json backend/.env.example] (total: 6269 bytes)
+2026/06/09 18:48:41 [Clarify] key file context: 6355 chars
+2026/06/09 18:48:41 [Clarify] rendering prompts (skill: true)
+2026/06/09 18:48:41 [Clarify] prompts rendered: system_prompt_len=7337, user_prompt_len=172
+2026/06/09 18:48:41 [Clarify] ====== calling LLM ======
+2026/06/09 18:48:48 [LLM] Anthropic 流完成: chunks=248, len=1051, elapsed=6.2346167s
+2026/06/09 18:48:48 [Clarify] LLM call complete: response_len=1051
+2026/06/09 18:48:48 [Clarify] LLM response preview: ```json
+{
+  "user_story": "作为一个读者，我想要在文章正文下方看到字数统计和预计阅读时间，以便了解文章的篇幅并合理安排阅读时间。",
+  "acceptance_cri...
+2026/06/09 18:48:48 [Clarify] parsing LLM response
+2026/06/09 18:48:48 [Clarify] parse complete: user_story=作为一个读者，我想要在文章正文下方看到字数统计和预计阅读时间，以便了解文章的篇幅并合理安排阅读时间。, complexity=simple, questions=3, requires_human=true
+2026/06/09 18:48:48 [Clarify] ====== clarify stage complete ======
+2026/06/09 18:48:48 [Orchestrator] stage clarify completed (elapsed 6.4945239s): result=需求澄清完成：作为一个读者，我想要在文章正文下方看到字数统计和预�..., confidence=0.85
+2026/06/09 18:48:48 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=249 cost=$0.0025 duration=7033ms
+2026/06/09 18:48:48 [Orchestrator] event: type=stage_complete, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=clarify
+2026/06/09 18:48:48 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=249 cost=$0.0025 duration=6494ms
+2026/06/09 18:48:48 [Orchestrator] event: type=stage_paused, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=clarify
+2026/06/09 18:48:48 [Orchestrator] stage clarify paused for review
+2026/06/09 18:48:48 [Orchestrator] pipeline goroutine exit: id=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, status=paused
+[GIN] 2026/06/09 - 18:48:48 | 200 |      3.8609ms |             ::1 | GET      "/api/knowledge/recall/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:48:48 | 200 |      4.9763ms |             ::1 | GET      "/api/reports/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:48:48 | 200 |            0s |             ::1 | GET      "/api/metrics/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:48:48 | 200 |       1.571ms |             ::1 | GET      "/api/pipeline/diffs/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:48:48 | 200 |    181.4885ms |             ::1 | GET      "/api/crossstack/facts/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:49:10 | 200 |      3.7067ms |             ::1 | GET      "/api/pipeline/status/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:49:10 | 200 |      5.9467ms |             ::1 | POST     "/api/pipeline/input"
+[GIN] 2026/06/09 - 18:49:10 | 200 |      4.7338ms |             ::1 | POST     "/api/pipeline/resume/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+2026/06/09 18:49:10 [Orchestrator] ====== pipeline run start ======
+2026/06/09 18:49:10 [Orchestrator] Pipeline ID: bf2718c8-a13f-4a56-a9a9-fb408f7da2b3
+2026/06/09 18:49:10 [Orchestrator] user input: 在文章正文下方显示“本文共 XXX 字，预计阅读 X 分钟”，前端基于 Article.body 计算
+2026/06/09 18:49:10 [Orchestrator] active stages: [clarify plan locate generate develop test review deploy knowledge]
+2026/06/09 18:49:10 [Orchestrator] starting from stage index 1 of 9
+2026/06/09 18:49:10 [Orchestrator] ====== stage [2/9]: plan start ======
+2026/06/09 18:49:10 [Orchestrator] using sandbox workspace: C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3
+[GIN] 2026/06/09 - 18:49:10 | 200 |      2.6465ms |             ::1 | GET      "/api/pipeline/status/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:49:10 | 200 |            0s |             ::1 | GET      "/api/metrics/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:49:10 | 200 |      7.2669ms |             ::1 | GET      "/api/knowledge/recall/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:49:10 | 200 |      3.0476ms |             ::1 | GET      "/api/pipeline/diffs/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:49:10 | 200 |      9.4015ms |             ::1 | GET      "/api/reports/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+2026/06/09 18:49:10 [Orchestrator] stage input ready: working_dir=C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, prev_stages=2
+[GIN] 2026/06/09 - 18:49:10 | 200 |    301.6409ms |             ::1 | GET      "/api/crossstack/facts/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+2026/06/09 18:49:10 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=249 cost=$0.0025 duration=6494ms
+2026/06/09 18:49:10 [Orchestrator] event: type=stage_start, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=plan
+2026/06/09 18:49:10 [Orchestrator] stage plan: calling Process()
+2026/06/09 18:49:10 [Plan] ====== plan stage start ======
+2026/06/09 18:49:10 [Plan] requirement: 作为一个读者，我想要在文章正文下方看到字数统计和预计阅读时间，以便了解文章的篇幅并合理安排阅读时间。
+2026/06/09 18:49:10 [Plan] design description:
+2026/06/09 18:49:10 [Plan] edge cases: 0
+2026/06/09 18:49:10 [Plan] prompts ready: system_len=5398, user_len=194
+2026/06/09 18:49:10 [Plan] ====== calling LLM ======
+2026/06/09 18:49:10 [LLM] Chat (Anthropic) 非流式请求开始: model=glm-4.7
+2026/06/09 18:49:10 [LLM] HTTP POST: url=https://open.bigmodel.cn/api/anthropic/v1/messages
+2026/06/09 18:49:18 [LLM] Chat (Anthropic) 响应收到 (耗时 7.5724419s): body_len=4211
+2026/06/09 18:49:18 [LLM] Chat (Anthropic) 成功: input=1195, output=892
+2026/06/09 18:49:18 [Plan] LLM response received: len=3551
+2026/06/09 18:49:18 [Plan] ====== plan stage complete: 5 sub-tasks ======
+2026/06/09 18:49:18 [Orchestrator] stage plan completed (elapsed 7.9042179s): result=已生成技术规划，共 5 个子任务, confidence=0.80
+2026/06/09 18:49:18 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=2336 cost=$0.0234 duration=14398ms
+2026/06/09 18:49:18 [Orchestrator] event: type=stage_complete, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=plan
+2026/06/09 18:49:18 [Orchestrator] ====== stage [3/9]: locate start ======
+2026/06/09 18:49:18 [Orchestrator] using sandbox workspace: C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3
+2026/06/09 18:49:18 [Orchestrator] stage input ready: working_dir=C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, prev_stages=3
+2026/06/09 18:49:18 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=2336 cost=$0.0234 duration=14398ms
+2026/06/09 18:49:18 [Orchestrator] event: type=stage_start, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=locate
+2026/06/09 18:49:18 [Orchestrator] stage locate: calling Process()
+2026/06/09 18:49:18 [Locate] ====== locate stage start ======
+2026/06/09 18:49:18 [Locate] locating files for 5 subtasks
+2026/06/09 18:49:18 [Locate] loaded 5 candidate files
+2026/06/09 18:49:18 [Locate] prompts ready: system_len=21970, user_len=1168
+2026/06/09 18:49:18 [Locate] ====== calling LLM ======
+2026/06/09 18:49:18 [LLM] Chat (Anthropic) 非流式请求开始: model=glm-4.7
+2026/06/09 18:49:18 [LLM] HTTP POST: url=https://open.bigmodel.cn/api/anthropic/v1/messages
+2026/06/09 18:49:27 [LLM] Chat (Anthropic) 响应收到 (耗时 9.2557725s): body_len=4450
+2026/06/09 18:49:27 [LLM] Chat (Anthropic) 成功: input=5110, output=913
+2026/06/09 18:49:27 [Locate] LLM response received: len=3794
+2026/06/09 18:49:27 [Locate] raw response preview: ```json
+{
+  "locations": [
+    {
+      "task_id": "1",
+      "task_title": "更新后端数据模型与迁移",
+      "file_path": "backend/models/Article.js",
+      "change_type": "modify",
+      "target_function": "Article.init",
+      "reason": "需要在 Sequelize 模型定义中添加 wordCount (INTEGER) 和 readTime (INTEGER/STRING) 字段，以便在数据库中存储这些统计信息。"
+    },
+    {
+      "task_id": "1",
+      "task_title": "更新后端数据模型与迁移",
+     ...
+2026/06/09 18:49:27 [Locate] extracted JSON preview: {
+  "locations": [
+    {
+      "task_id": "1",
+      "task_title": "更新后端数据模型与迁移",
+      "file_path": "backend/models/Article.js",
+      "change_type": "modify",
+      "target_function": "Article.init",
+      "reason": "需要在 Sequelize 模型定义中添加 wordCount (INTEGER) 和 readTime (INTEGER/STRING) 字段，以便在数据库中存储这些统计信息。"
+    },
+    {
+      "task_id": "1",
+      "task_title": "更新后端数据模型与迁移",
+      "file_p...
+2026/06/09 18:49:27 [Locate] parsed 10 location entries
+2026/06/09 18:49:27 [Locate]   [0] task_id=1 file=backend/models/Article.js change=modify
+2026/06/09 18:49:27 [Locate]   [1] task_id=1 file=backend/migrations change=add
+2026/06/09 18:49:27 [Locate]   [2] task_id=2 file=backend/helper/helpers.js change=modify
+2026/06/09 18:49:27 [Locate]   [3] task_id=2 file=backend/controllers/articles.js change=modify
+2026/06/09 18:49:27 [Locate]   [4] task_id=2 file=backend/controllers/articles.js change=modify
+2026/06/09 18:49:27 [Locate]   [5] task_id=3 file=backend/controllers/articles.js change=modify
+2026/06/09 18:49:27 [Locate]   [6] task_id=3 file=backend/controllers/articles.js change=modify
+2026/06/09 18:49:27 [Locate]   [7] task_id=4 file=frontend/src/routes/Article/Article.jsx change=modify
+2026/06/09 18:49:27 [Locate]   [8] task_id=4 file=frontend/src/components/ArticleMeta/ArticleMeta.jsx change=modify
+2026/06/09 18:49:27 [Locate]   [9] task_id=5 file=backend/scripts/updateArticleStats.js change=add
+2026/06/09 18:49:27 [Locate] ====== locate stage complete: locations=10, files=7 ======
+2026/06/09 18:49:27 [Orchestrator] stage locate completed (elapsed 9.4891073s): result=已定位 10 处修改，涉及 7 个文件, confidence=0.85
+2026/06/09 18:49:27 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=8359 cost=$0.0836 duration=23887ms
+2026/06/09 18:49:27 [Orchestrator] event: type=stage_complete, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=locate
+2026/06/09 18:49:27 [Orchestrator] ====== stage [4/9]: generate start ======
+2026/06/09 18:49:27 [Orchestrator] using sandbox workspace: C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3
+2026/06/09 18:49:28 [Orchestrator] stage input ready: working_dir=C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, prev_stages=4
+2026/06/09 18:49:28 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=8359 cost=$0.0836 duration=23887ms
+2026/06/09 18:49:28 [Orchestrator] event: type=stage_start, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=generate
+2026/06/09 18:49:28 [Orchestrator] stage generate: calling Process()
+2026/06/09 18:49:28 [Generate] ====== generate stage start ======
+2026/06/09 18:49:28 [Generate] requirement: 作为一个读者，我想要在文章正文下方看到字数统计和预计阅读时间，以便了解文章的篇幅并合理安排阅读时间。
+2026/06/09 18:49:28 [Generate] subtasks=5, locations=0
+2026/06/09 18:49:28 [Generate] loaded 5 original files
+2026/06/09 18:49:28 [Generate] using focused context from located files; project context omitted
+2026/06/09 18:49:28 [Generate] project context length=0 chars
+2026/06/09 18:49:28 [Generate] prompts ready: system_len=6272, user_len=13593
+2026/06/09 18:49:28 [Generate] skipping Agent mode: complexity="simple"
+2026/06/09 18:49:28 [Generate] ====== using standard mode (complexity-based decision) ======
+2026/06/09 18:49:28 [Generate] ====== calling LLM in standard mode ======
+2026/06/09 18:49:28 [LLM] Chat (Anthropic) 非流式请求开始: model=glm-4.7
+2026/06/09 18:49:28 [LLM] HTTP POST: url=https://open.bigmodel.cn/api/anthropic/v1/messages
+2026/06/09 18:49:44 [LLM] Chat (Anthropic) 响应收到 (耗时 16.8411432s): body_len=16749
+2026/06/09 18:49:44 [LLM] Chat (Anthropic) 成功: input=4422, output=3707
+2026/06/09 18:49:44 [Generate] LLM response received: len=15726
+2026/06/09 18:49:44 [Generate] ====== generate stage complete: files=6 ======
+2026/06/09 18:49:44 [Orchestrator] stage generate completed (elapsed 17.306772s): result=已生成 6 个文件, confidence=0.75
+2026/06/09 18:49:45 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=16488 cost=$0.1649 duration=41193ms
+2026/06/09 18:49:45 [Orchestrator] event: type=stage_complete, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=generate
+2026/06/09 18:49:45 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=16488 cost=$0.1649 duration=41193ms
+2026/06/09 18:49:45 [Orchestrator] event: type=stage_paused, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=generate
+2026/06/09 18:49:45 [Orchestrator] stage generate paused for review
+2026/06/09 18:49:45 [Orchestrator] pipeline goroutine exit: id=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, status=paused
+[GIN] 2026/06/09 - 18:49:45 | 200 |            0s |             ::1 | GET      "/api/metrics/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:49:45 | 200 |      7.4304ms |             ::1 | GET      "/api/knowledge/recall/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:49:45 | 200 |      6.4227ms |             ::1 | GET      "/api/reports/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:49:45 | 200 |     28.5771ms |             ::1 | GET      "/api/pipeline/diffs/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:49:45 | 200 |    367.1008ms |             ::1 | GET      "/api/crossstack/facts/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:50:02 | 200 |      3.7965ms |             ::1 | GET      "/api/pipeline/status/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:50:02 | 200 |     18.3348ms |             ::1 | POST     "/api/pipeline/input"
+[GIN] 2026/06/09 - 18:50:02 | 200 |      6.6672ms |             ::1 | POST     "/api/pipeline/resume/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+2026/06/09 18:50:02 [Orchestrator] ====== pipeline run start ======
+2026/06/09 18:50:02 [Orchestrator] Pipeline ID: bf2718c8-a13f-4a56-a9a9-fb408f7da2b3
+2026/06/09 18:50:02 [Orchestrator] user input: 在文章正文下方显示“本文共 XXX 字，预计阅读 X 分钟”，前端基于 Article.body 计算
+2026/06/09 18:50:02 [Orchestrator] active stages: [clarify plan locate generate develop test review deploy knowledge]
+2026/06/09 18:50:02 [Orchestrator] starting from stage index 4 of 9
+2026/06/09 18:50:02 [Orchestrator] ====== stage [5/9]: develop start ======
+2026/06/09 18:50:02 [Orchestrator] using sandbox workspace: C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3
+[GIN] 2026/06/09 - 18:50:02 | 200 |      1.5869ms |             ::1 | GET      "/api/pipeline/status/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:50:02 | 200 |       785.4µs |             ::1 | GET      "/api/metrics/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:50:02 | 200 |      5.4379ms |             ::1 | GET      "/api/knowledge/recall/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:50:02 | 200 |      8.5718ms |             ::1 | GET      "/api/reports/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:50:02 | 200 |     30.4529ms |             ::1 | GET      "/api/pipeline/diffs/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+2026/06/09 18:50:02 [Orchestrator] stage input ready: working_dir=C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, prev_stages=5
+[GIN] 2026/06/09 - 18:50:02 | 200 |    250.5232ms |             ::1 | GET      "/api/crossstack/facts/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+2026/06/09 18:50:02 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=16488 cost=$0.1649 duration=41193ms
+2026/06/09 18:50:02 [Orchestrator] event: type=stage_start, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=develop
+2026/06/09 18:50:02 [Orchestrator] stage develop: calling Process()
+2026/06/09 18:50:02 [Develop] ====== develop stage start ======
+2026/06/09 18:50:02 [Develop] Standard mode: writing 6 files
+2026/06/09 18:50:02 [Develop] write succeeded: backend/helper/helpers.js (2233 bytes)
+2026/06/09 18:50:02 [Develop] write succeeded: backend/models/Article.js (1394 bytes)
+2026/06/09 18:50:02 [Develop] write succeeded: backend/scripts/backfillArticleStats.js (929 bytes)
+2026/06/09 18:50:02 [Develop] write succeeded: frontend/src/components/ArticleMeta/ArticleMeta.jsx (1004 bytes)
+2026/06/09 18:50:02 [Develop] write succeeded: frontend/src/routes/Article/Article.jsx (2040 bytes)
+2026/06/09 18:50:02 [Develop] write succeeded: backend/controllers/articles.js (6775 bytes)
+2026/06/09 18:50:02 [Develop] formatting 6 written files
+2026/06/09 18:50:03 [Develop] ====== develop stage complete: success=6 failed=0 ======
+2026/06/09 18:50:03 [Orchestrator] stage develop completed (elapsed 553.6471ms): result=已成功处理 6 个文件, confidence=1.00
+2026/06/09 18:50:03 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=16488 cost=$0.1649 duration=41746ms
+2026/06/09 18:50:03 [Orchestrator] event: type=stage_complete, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=develop
+2026/06/09 18:50:03 [Orchestrator] ====== stage [6/9]: test start ======
+2026/06/09 18:50:03 [Orchestrator] using sandbox workspace: C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3
+2026/06/09 18:50:03 [Orchestrator] stage input ready: working_dir=C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, prev_stages=6
+2026/06/09 18:50:03 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=16488 cost=$0.1649 duration=41746ms
+2026/06/09 18:50:03 [Orchestrator] event: type=stage_start, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=test
+2026/06/09 18:50:03 [Orchestrator] stage test: calling Process()
+2026/06/09 18:50:03 [Test] ====== test stage start ======
+2026/06/09 18:50:03 [Test] working directory: C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3
+2026/06/09 18:50:03 [Test] no lint command detected, marking lint as skipped
+2026/06/09 18:50:03 [Test] detected test command: npm test
+2026/06/09 18:50:03 [Test] ====== running tests ======
+2026/06/09 18:50:03 [Test] test run complete: output_len=152, err=exit status 1
+2026/06/09 18:50:03 [Test] skipping tests: command not found in environment
+2026/06/09 18:50:03 [Test] test results: total=0, passed=0, failed=0, coverage=0.0%
+2026/06/09 18:50:03 [Test] ====== test stage complete: 0 passed, 0 failed, lint=skipped ======
+2026/06/09 18:50:03 [Orchestrator] stage test completed (elapsed 627.8481ms): result=Lint：skipped | 测试：0 通过，0 失败，覆盖率 0.0%, confidence=1.00
+2026/06/09 18:50:03 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=16488 cost=$0.1649 duration=42373ms
+2026/06/09 18:50:03 [Orchestrator] event: type=stage_complete, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=test
+2026/06/09 18:50:03 [Orchestrator] ====== stage [7/9]: review start ======
+2026/06/09 18:50:03 [Orchestrator] using sandbox workspace: C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3
+2026/06/09 18:50:03 [Orchestrator] stage input ready: working_dir=C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, prev_stages=7
+2026/06/09 18:50:04 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=16488 cost=$0.1649 duration=42373ms
+2026/06/09 18:50:04 [Orchestrator] event: type=stage_start, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=review
+2026/06/09 18:50:04 [Orchestrator] stage review: calling Process()
+2026/06/09 18:50:04 [Review] ====== review stage start ======
+2026/06/09 18:50:04 [Review] files=6, test_results=
+> conduit-realworld-example-app@1.0.0 test
+> vitest
+
+
+'vitest' is not recognized as an internal or external command,
+operable program or batch file.
+2026/06/09 18:50:04 [Review] prompts ready: system_len=6190, user_len=14990
+2026/06/09 18:50:04 [Review] ====== calling LLM ======
+2026/06/09 18:50:04 [LLM] Chat (Anthropic) 非流式请求开始: model=glm-4.7
+2026/06/09 18:50:04 [LLM] HTTP POST: url=https://open.bigmodel.cn/api/anthropic/v1/messages
+2026/06/09 18:50:15 [LLM] Chat (Anthropic) 响应收到 (耗时 11.4642103s): body_len=5009
+2026/06/09 18:50:15 [LLM] Chat (Anthropic) 成功: input=4855, output=1063
+2026/06/09 18:50:15 [Review] LLM response received: len=4436
+2026/06/09 18:50:15 [Review] ====== review stage complete: issues=9, confidence=0.30 ======
+2026/06/09 18:50:15 [Orchestrator] stage review completed (elapsed 11.6828974s): result=代码审查完成：发现 9 个问题, confidence=0.30
+2026/06/09 18:50:15 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=22406 cost=$0.2241 duration=54055ms
+2026/06/09 18:50:15 [Orchestrator] event: type=stage_complete, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=review
+2026/06/09 18:50:15 [Orchestrator] ====== stage [8/9]: deploy start ======
+2026/06/09 18:50:15 [Orchestrator] using sandbox workspace: C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3
+2026/06/09 18:50:15 [Orchestrator] stage input ready: working_dir=C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, prev_stages=8
+2026/06/09 18:50:15 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=22406 cost=$0.2241 duration=54055ms
+2026/06/09 18:50:15 [Orchestrator] event: type=stage_start, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=deploy
+2026/06/09 18:50:15 [Orchestrator] stage deploy: calling Process()
+2026/06/09 18:50:15 [Deploy] ====== deploy stage start ======
+2026/06/09 18:50:15 [Deploy] working directory: C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3
+2026/06/09 18:50:15 [Deploy] files pending deploy: 6
+2026/06/09 18:50:15 [Deploy] creating git stash rollback point...
+2026/06/09 18:50:16 [Deploy] staging files in git...
+2026/06/09 18:50:16 [Deploy] git add succeeded: backend/helper/helpers.js
+2026/06/09 18:50:16 [Deploy] git add succeeded: backend/models/Article.js
+2026/06/09 18:50:16 [Deploy] git add succeeded: backend/scripts/backfillArticleStats.js
+2026/06/09 18:50:16 [Deploy] git add succeeded: frontend/src/components/ArticleMeta/ArticleMeta.jsx
+2026/06/09 18:50:16 [Deploy] git add succeeded: frontend/src/routes/Article/Article.jsx
+2026/06/09 18:50:16 [Deploy] git add succeeded: backend/controllers/articles.js
+2026/06/09 18:50:16 [Deploy] staged 1/6 files
+2026/06/09 18:50:16 [Deploy] git status: # branch.oid 5e127d8569b300e0a21dc2c20ea680da4967b1aa
+# branch.head main
+# branch.upstream origin/main
+# branch.ab +0 -0
+1 A. N... 000000 100644 100644 0000000000000000000000000000000000000000 6e13035f5ec935e609a675d3d36fe5b57cfd0929 backend/scripts/backfillArticleStats.js
+? frontend/src/components/ArticleMeta/ArticleMeta.css
+? frontend/src/helpers/calculateReadingTime.js
+2026/06/09 18:50:16 [Deploy] diff stat: backend/scripts/backfillArticleStats.js | 35 +++++++++++++++++++++++++++++++++
+ 1 file changed, 35 insertions(+)
+2026/06/09 18:50:16 [Deploy] generated commit message: 作为一个读者，我想要在文章正文下方看到字数统计和预计阅读时间，以便了解文章的篇幅并合理安排阅读时间。
+2026/06/09 18:50:16 [Deploy] deploy preparation complete: 1 staged files, waiting for approval
+2026/06/09 18:50:16 [Orchestrator] stage deploy completed (elapsed 1.0749s): result=已暂存 1 个文件准备提交，等待部署确认。, confidence=0.95
+2026/06/09 18:50:16 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=22406 cost=$0.2241 duration=55129ms
+2026/06/09 18:50:16 [Orchestrator] event: type=stage_complete, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=deploy
+2026/06/09 18:50:16 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=22406 cost=$0.2241 duration=55129ms
+2026/06/09 18:50:16 [Orchestrator] event: type=stage_paused, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=deploy
+2026/06/09 18:50:16 [Orchestrator] stage deploy paused for review
+2026/06/09 18:50:16 [Orchestrator] pipeline goroutine exit: id=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, status=paused
+[GIN] 2026/06/09 - 18:50:16 | 200 |      6.0208ms |             ::1 | GET      "/api/knowledge/recall/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:50:16 | 200 |      6.1366ms |             ::1 | GET      "/api/reports/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:50:16 | 200 |            0s |             ::1 | GET      "/api/metrics/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:50:16 | 200 |     19.1731ms |             ::1 | GET      "/api/pipeline/diffs/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:50:16 | 200 |    273.7268ms |             ::1 | GET      "/api/crossstack/facts/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:52:01 | 200 |      3.7756ms |             ::1 | GET      "/api/pipeline/status/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:52:01 | 200 |     16.5672ms |             ::1 | POST     "/api/pipeline/input"
+[GIN] 2026/06/09 - 18:52:01 | 200 |      6.9965ms |             ::1 | POST     "/api/pipeline/resume/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+2026/06/09 18:52:01 [Orchestrator] ====== pipeline run start ======
+2026/06/09 18:52:01 [Orchestrator] Pipeline ID: bf2718c8-a13f-4a56-a9a9-fb408f7da2b3
+2026/06/09 18:52:01 [Orchestrator] user input: 在文章正文下方显示“本文共 XXX 字，预计阅读 X 分钟”，前端基于 Article.body 计算
+2026/06/09 18:52:01 [Orchestrator] active stages: [clarify plan locate generate develop test review deploy knowledge]
+2026/06/09 18:52:01 [Orchestrator] starting from stage index 8 of 9
+2026/06/09 18:52:01 [Orchestrator] ====== stage [9/9]: knowledge start ======
+2026/06/09 18:52:01 [Orchestrator] using sandbox workspace: C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3
+[GIN] 2026/06/09 - 18:52:01 | 200 |      1.6215ms |             ::1 | GET      "/api/pipeline/status/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:52:01 | 200 |       536.7µs |             ::1 | GET      "/api/metrics/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:52:01 | 200 |     10.5563ms |             ::1 | GET      "/api/knowledge/recall/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:52:01 | 200 |     12.1348ms |             ::1 | GET      "/api/reports/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:52:01 | 200 |     31.8497ms |             ::1 | GET      "/api/pipeline/diffs/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+2026/06/09 18:52:01 [Orchestrator] stage input ready: working_dir=C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, prev_stages=9
+[GIN] 2026/06/09 - 18:52:01 | 200 |    270.8932ms |             ::1 | GET      "/api/crossstack/facts/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+2026/06/09 18:52:02 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=22406 cost=$0.2241 duration=55129ms
+2026/06/09 18:52:02 [Orchestrator] event: type=stage_start, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=knowledge
+2026/06/09 18:52:02 [Orchestrator] stage knowledge: calling Process()
+2026/06/09 18:52:02 [Orchestrator] stage knowledge completed (elapsed 305.9128ms): result=已沉淀知识至 .super-individual/knowledge-2026-06-09T18-52-02.md, confidence=0.90
+2026/06/09 18:52:02 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=22406 cost=$0.2241 duration=55434ms
+2026/06/09 18:52:02 [Orchestrator] event: type=stage_complete, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=knowledge
+2026/06/09 18:52:02 [Orchestrator] ====== all pipeline stages complete ======
+2026/06/09 18:52:02 [Orchestrator] syncing 7 files to workspace: C:\LPZ\Codeprogram\conduit-realworld-example-app
+2026/06/09 18:52:02 [Orchestrator] synced file: backend/helper/helpers.js (1427 bytes)
+2026/06/09 18:52:02 [Orchestrator] synced file: backend/models/Article.js (1381 bytes)
+2026/06/09 18:52:02 [Orchestrator] synced file: backend/scripts/backfillArticleStats.js (929 bytes)
+2026/06/09 18:52:02 [Orchestrator] synced file: frontend/src/components/ArticleMeta/ArticleMeta.jsx (874 bytes)
+2026/06/09 18:52:02 [Orchestrator] synced file: frontend/src/routes/Article/Article.jsx (1997 bytes)
+2026/06/09 18:52:02 [Orchestrator] synced file: backend/controllers/articles.js (6590 bytes)
+2026/06/09 18:52:02 [Orchestrator] file sync failed: sync errors: super-individual/knowledge-2026-06-09T18-52-02.md: failed to read from sandbox: failed to stat file "super-individual/knowledge-2026-06-09T18-52-02.md": GetFileAttributesEx C:\LPZ\Codeprogram\字节\byte-ai\backend\data\sandboxes\bf2718c8-a13f-4a56-a9a9-fb408f7da2b3\super-individual\knowledge-2026-06-09T18-52-02.md: The system cannot find the path specified.
+2026/06/09 18:52:02 [Orchestrator] Metrics recorded: pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3 tokens=22406 cost=$0.2241 duration=55434ms
+2026/06/09 18:52:02 [Orchestrator] Run report generated: .super-individual/runs/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3/run-report.md
+2026/06/09 18:52:02 [Orchestrator] event: type=pipeline_failed, pipeline=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, stage=knowledge
+2026/06/09 18:52:02 [Orchestrator] pipeline goroutine exit: id=bf2718c8-a13f-4a56-a9a9-fb408f7da2b3, status=failed
+[GIN] 2026/06/09 - 18:52:02 | 200 |         3m20s |             ::1 | GET      "/api/pipeline/stream/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:52:02 | 200 |            0s |             ::1 | GET      "/api/metrics/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:52:02 | 200 |      6.9061ms |             ::1 | GET      "/api/reports/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:52:02 | 200 |      7.9742ms |             ::1 | GET      "/api/knowledge/recall/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:52:02 | 200 |     23.1545ms |             ::1 | GET      "/api/pipeline/diffs/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"
+[GIN] 2026/06/09 - 18:52:02 | 200 |    366.4227ms |             ::1 | GET      "/api/crossstack/facts/bf2718c8-a13f-4a56-a9a9-fb408f7da2b3"

@@ -199,7 +199,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import MarkdownIt from 'markdown-it'
 import { usePipelineStore } from '@/stores/pipeline'
@@ -232,6 +232,8 @@ const wsStore = useWorkspaceStore()
 const pipelineId = computed(() => route.params.id as string)
 const state = computed(() => store.pipelines[pipelineId.value])
 const messagesEl = ref<HTMLElement | null>(null)
+// Polling fallback timer — see onMounted. Cleared in onUnmounted.
+const pollTimer = ref<number | null>(null)
 const actionInput = ref('')
 const inputText = ref('')
 const activeTab = ref<string | null>(null)
@@ -770,6 +772,31 @@ onMounted(async () => {
     activeTab.value = state.value?.current_stage || activeStageNames.value[0] || 'clarify'
   }
   scrollToBottom()
+
+  // Polling fallback. Wails events are the primary state source, but if a
+  // stage_paused event is missed (SSE watcher dropped mid-run, stale bundled
+  // build, IPC hiccup) the view would stay stuck on 'running' and never show
+  // the approve button. Periodically re-fetch the authoritative status so the
+  // view self-corrects to 'paused'. Stops once the pipeline reaches a terminal
+  // state.
+  pollTimer.value = window.setInterval(async () => {
+    const id = pipelineId.value
+    if (!id) return
+    const st = state.value?.status
+    if (st === 'completed' || st === 'failed' || st === 'aborted') return
+    try {
+      await store.refreshPipeline(id)
+    } catch {
+      /* ignore — the next tick retries */
+    }
+  }, 4000)
+})
+
+onUnmounted(() => {
+  if (pollTimer.value !== null) {
+    window.clearInterval(pollTimer.value)
+    pollTimer.value = null
+  }
 })
 </script>
 

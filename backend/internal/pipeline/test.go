@@ -419,7 +419,8 @@ func (s *TestStage) parseTestOutput(output string, err error) *TestResults {
 		isNotFound := strings.Contains(lowerOut, "command not found") ||
 			strings.Contains(lowerOut, "no such file or directory") ||
 			strings.Contains(lowerOut, "not executable") ||
-			strings.Contains(lowerOut, "no command found")
+			strings.Contains(lowerOut, "no command found") ||
+			strings.Contains(lowerOut, "is not recognized as an internal or external command")
 		// On POSIX, exit code 127 means "command not found".
 		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 127 {
 			isNotFound = true

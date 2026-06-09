@@ -62,6 +62,7 @@ func (s *PlanStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 	requirement := ExtractString(input.StageData, "user_story")
 	designDesc := ExtractString(input.StageData, "description")
 	edgeCases := ExtractStringSlice(input.StageData, "edge_cases")
+	constraints := mergeConstraints(ExtractStringSlice(input.StageData, "constraints"), inferHardConstraints(input.UserInput, requirement, strings.Join(ExtractStringSlice(input.StageData, "acceptance_criteria"), "\n")))
 
 	log.Printf("[Plan] requirement: %s", TruncateString(requirement, s.cfg.Context.LogPreviewMax))
 	log.Printf("[Plan] design description: %s", TruncateString(designDesc, s.cfg.Context.LogPreviewMax))
@@ -74,7 +75,7 @@ func (s *PlanStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 		}
 	}
 
-	systemPrompt, prompt, err := s.renderPrompts(requirement, designDesc, edgeCases, fileTree, input)
+	systemPrompt, prompt, err := s.renderPrompts(requirement, designDesc, edgeCases, fileTree, constraints, input)
 	if err != nil {
 		log.Printf("[Plan] render prompts failed: %v", err)
 		return nil, fmt.Errorf("plan: render prompts: %w", err)
@@ -99,6 +100,8 @@ func (s *PlanStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 		data = s.fallbackPlanData(input, resp, nil)
 	}
 	data = s.ensureConcretePlan(data, input, resp)
+	data["constraints"] = constraints
+	data = applyPlanConstraints(data, constraints)
 	data = AttachModelMetrics(data, s.einoModel)
 	subTasks := ExtractSubTaskMaps(data)
 	if len(subTasks) == 0 {
@@ -116,7 +119,7 @@ func (s *PlanStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 }
 
 // renderPrompts returns (systemPrompt, userPrompt) from the skill or fallback.
-func (s *PlanStage) renderPrompts(requirement, design string, edgeCases []string, fileTree string, input *StageInput) (string, string, error) {
+func (s *PlanStage) renderPrompts(requirement, design string, edgeCases []string, fileTree string, constraints []string, input *StageInput) (string, string, error) {
 	if s.skill == nil {
 		return "", "", fmt.Errorf("plan stage requires skill YAML (no hardcoded fallback)")
 	}
@@ -125,6 +128,7 @@ func (s *PlanStage) renderPrompts(requirement, design string, edgeCases []string
 		"Design":            design,
 		"EdgeCases":         edgeCases,
 		"FileTree":          truncateFileTree(fileTree, s.cfg.Context.FileTreeMax),
+		"Constraints":       constraints,
 		"CompactionContext": ExtractString(input.StageData, "_compaction_context"),
 	}
 	sys, err := s.skill.RenderSystemPrompt(data)
@@ -258,6 +262,29 @@ func (s *PlanStage) fallbackPlanData(input *StageInput, raw string, existing map
 	data["file_paths"] = uniqueStrings(filePaths)
 	data["raw_plan"] = raw
 	data["fallback_plan"] = true
+	return data
+}
+
+func applyPlanConstraints(data map[string]interface{}, constraints []string) map[string]interface{} {
+	if len(data) == 0 || len(constraints) == 0 {
+		return data
+	}
+	tasks := ExtractSubTaskMaps(data)
+	filteredTasks := filterSubTasksByConstraints(tasks, constraints)
+	if len(filteredTasks) > 0 {
+		items := make([]interface{}, 0, len(filteredTasks))
+		var allPaths []string
+		for _, task := range filteredTasks {
+			items = append(items, task)
+			allPaths = append(allPaths, ExtractStringSlice(task, "file_paths")...)
+		}
+		data["sub_tasks"] = items
+		data["file_paths"] = uniqueStrings(allPaths)
+	}
+	if hasConstraint(constraints, ConstraintNoBackend) {
+		data["data_model"] = []interface{}{}
+		data["api_endpoints"] = []interface{}{}
+	}
 	return data
 }
 

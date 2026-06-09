@@ -70,18 +70,24 @@ func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageO
 	// Collect all context from previous stages
 	requirement := ExtractString(input.StageData, "user_story")
 	design := ExtractString(input.StageData, "description")
+	constraints := mergeConstraints(ExtractStringSlice(input.StageData, "constraints"), inferHardConstraints(input.UserInput, requirement, strings.Join(ExtractStringSlice(input.StageData, "acceptance_criteria"), "\n")))
+	if input.StageData != nil {
+		input.StageData["constraints"] = constraints
+	}
 	subTasksRaw := ExtractSubTaskMaps(input.StageData)
+	subTasksRaw = filterSubTasksByConstraints(subTasksRaw, constraints)
 	subTasks := make([]interface{}, len(subTasksRaw))
 	for i, t := range subTasksRaw {
 		subTasks[i] = t
 	}
-	locations := extractLocationsForGenerate(input.StageData)
+	locations := filterLocationMapsForGenerate(extractLocationsForGenerate(input.StageData), constraints)
 
 	log.Printf("[Generate] requirement: %s", TruncateString(requirement, s.cfg.Context.LogPreviewMax))
 	log.Printf("[Generate] subtasks=%d, locations=%d", len(subTasks), len(locations))
 
 	// Read original files that will be modified
 	filePaths := ExtractStringSlice(input.StageData, "file_paths")
+	filePaths = filterPathsByConstraints(filePaths, constraints)
 	if len(filePaths) == 0 {
 		return nil, fmt.Errorf("generate: no located file paths; run locate before generating code")
 	}
@@ -105,6 +111,9 @@ func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageO
 			"generated_files":   generatedFiles,
 			"edit_type":         "exact_replacement",
 			"replacement_count": replacements,
+			"generation_mode":   "standard",
+			"used_agent":        false,
+			"constraints":       constraints,
 		}, s.einoModel)
 		return &StageOutput{
 			Result:              fmt.Sprintf("已在 %d 个文件中执行精确替换", len(generatedFiles)),
@@ -127,7 +136,7 @@ func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageO
 	log.Printf("[Generate] project context length=%d chars", len(projectContext))
 
 	// Build system prompt with style DNA, preferences, and fix loop context
-	systemPrompt, prompt, err := s.renderPrompts(requirement, design, subTasks, locations, originalFiles, projectContext, input)
+	systemPrompt, prompt, err := s.renderPrompts(requirement, design, subTasks, locations, originalFiles, projectContext, constraints, input)
 	if err != nil {
 		log.Printf("[Generate] prompt render failed: %v", err)
 		return nil, fmt.Errorf("generate: render prompts: %w", err)
@@ -182,6 +191,10 @@ func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageO
 	if len(generatedFiles) == 0 {
 		return nil, fmt.Errorf("generate: model response did not contain any generated files")
 	}
+	generatedFiles = filterGeneratedFilesByConstraints(generatedFiles, constraints)
+	if len(generatedFiles) == 0 {
+		return nil, fmt.Errorf("generate: generated files violate hard constraints")
+	}
 
 	var modifiedPaths []string
 	for path := range generatedFiles {
@@ -193,6 +206,9 @@ func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageO
 	data := AttachModelMetrics(map[string]interface{}{
 		"generated_files": generatedFiles,
 		"raw_output":      TruncateString(resp, s.cfg.Context.LLMResponseMax),
+		"generation_mode": "standard",
+		"used_agent":      false,
+		"constraints":     constraints,
 	}, s.einoModel)
 	return &StageOutput{
 		Result:              fmt.Sprintf("已生成 %d 个文件", len(generatedFiles)),
@@ -303,13 +319,14 @@ func (s *GenerateStage) processWithAgent(ctx context.Context, input *StageInput,
 		generatedFiles = s.extractFencedFiles(result.Content)
 	}
 
+	generatedFiles = filterGeneratedFilesByConstraints(generatedFiles, ExtractStringSlice(input.StageData, "constraints"))
 	var modifiedPaths []string
 	for path := range generatedFiles {
 		modifiedPaths = append(modifiedPaths, path)
 	}
 
 	// Collect files actually written by the Agent's tools
-	agentWrittenFiles := tracker.Files()
+	agentWrittenFiles := filterPathsByConstraints(tracker.Files(), ExtractStringSlice(input.StageData, "constraints"))
 	log.Printf("[Generate] ====== Agent generation complete: %d text files, %d tool-written files ======", len(generatedFiles), len(agentWrittenFiles))
 
 	// Merge: tool-written files are the source of truth for FilesModified.
@@ -324,6 +341,9 @@ func (s *GenerateStage) processWithAgent(ctx context.Context, input *StageInput,
 		"generated_files":     generatedFiles,
 		"agent_written_files": agentWrittenFiles,
 		"raw_output":          TruncateString(result.Content, s.cfg.Context.LLMResponseMax),
+		"generation_mode":     "agent",
+		"used_agent":          true,
+		"constraints":         ExtractStringSlice(input.StageData, "constraints"),
 	}, s.einoModel)
 	return &StageOutput{
 		Result:              fmt.Sprintf("Agent 已生成 %d 个文件（其中 %d 个通过工具写入）", len(generatedFiles), len(agentWrittenFiles)),
@@ -335,7 +355,7 @@ func (s *GenerateStage) processWithAgent(ctx context.Context, input *StageInput,
 }
 
 // renderPrompts returns (systemPrompt, userPrompt) from the skill YAML.
-func (s *GenerateStage) renderPrompts(requirement, design string, subTasks, locations []interface{}, originalFiles map[string]string, projectContext string, input *StageInput) (string, string, error) {
+func (s *GenerateStage) renderPrompts(requirement, design string, subTasks, locations []interface{}, originalFiles map[string]string, projectContext string, constraints []string, input *StageInput) (string, string, error) {
 	if s.skill == nil {
 		return "", "", fmt.Errorf("generate stage requires skill YAML (no hardcoded fallback)")
 	}
@@ -348,6 +368,7 @@ func (s *GenerateStage) renderPrompts(requirement, design string, subTasks, loca
 		"ProjectContext":    projectContext,
 		"StyleDNA":          s.extractStyleDNA(input.Workspace),
 		"Preferences":       s.loadPreferences(input.Workspace),
+		"Constraints":       constraints,
 		"FixLoopContext":    s.buildFixLoopPrompt(input.StageData),
 		"CompactionContext": ExtractString(input.StageData, "_compaction_context"),
 	}
@@ -361,7 +382,6 @@ func (s *GenerateStage) renderPrompts(requirement, design string, subTasks, loca
 	}
 	return sys, usr, nil
 }
-
 
 func shouldUseFocusedContext(data map[string]interface{}, subTasks, locations []interface{}, originalFiles map[string]string) bool {
 	if len(originalFiles) == 0 {
@@ -500,35 +520,12 @@ func pathMatchesTarget(path, target string) bool {
 
 // extractGeneratedFiles parses <<<FILE: path>>>...<<<ENDFILE>>> format.
 func (s *GenerateStage) extractGeneratedFiles(text string) map[string]string {
-	result := make(map[string]string)
-	re := regexp.MustCompile("(?s)<<<FILE:\\s*(.*?)>>>\\s*\\n(.*?)<<<ENDFILE>>>")
-	matches := re.FindAllStringSubmatch(text, -1)
-	for _, m := range matches {
-		path := strings.TrimSpace(m[1])
-		content := m[2]
-		// Trim leading/trailing blank lines
-		content = strings.TrimPrefix(content, "\n")
-		content = strings.TrimSuffix(content, "\n")
-		result[path] = content
-	}
-	return result
+	return parseGeneratedFileBlocks(text)
 }
 
 // extractFencedFiles tries to extract files from code blocks with path headers.
 func (s *GenerateStage) extractFencedFiles(text string) map[string]string {
-	result := make(map[string]string)
-	// Match: ```path\n...code...\n```
-	re := regexp.MustCompile("(?m)^```([\\w./_-]+\\.[\\w]+)\\s*\\n((?:.*\\n)*?)```")
-	matches := re.FindAllStringSubmatch(text, -1)
-	for _, m := range matches {
-		path := strings.TrimSpace(m[1])
-		content := m[2]
-		if isLanguageID(path) {
-			continue
-		}
-		result[path] = strings.TrimSuffix(content, "\n")
-	}
-	return result
+	return parseFencedFileBlocks(text)
 }
 
 func isLanguageID(s string) bool {
@@ -652,4 +649,21 @@ func extractLocationsForGenerate(data map[string]interface{}) []interface{} {
 		return nil
 	}
 	return locs
+}
+
+func filterLocationMapsForGenerate(locations []interface{}, constraints []string) []interface{} {
+	if len(locations) == 0 || len(constraints) == 0 {
+		return locations
+	}
+	out := make([]interface{}, 0, len(locations))
+	for _, loc := range locations {
+		m, ok := loc.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if pathAllowedByConstraints(ExtractString(m, "file_path"), constraints) {
+			out = append(out, loc)
+		}
+	}
+	return out
 }

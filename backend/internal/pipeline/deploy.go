@@ -20,8 +20,8 @@ func init() {
 }
 
 // DeployStage prepares the changes for deployment: stages files in git,
-// generates a commit message, creates a stash as rollback point, and
-// requests human approval.
+// generates a commit message, and requests human approval. The rollback
+// point is HEAD on the feature branch created at commit time.
 type DeployStage struct {
 	llm       *llm.Client
 	ws        *workspace.Workspace
@@ -130,33 +130,53 @@ func (s *DeployStage) Process(ctx context.Context, input *StageInput) (*StageOut
 	// Collect modified files from develop stage
 	modifiedFiles := ExtractStringSlice(input.StageData, "success_files")
 	if len(modifiedFiles) == 0 {
-		modifiedFiles = ExtractStringSlice(input.StageData, "file_paths")
+		return &StageOutput{
+			Result: "部署被阻止：develop 阶段没有真实写入成功的文件。",
+			Data: map[string]interface{}{
+				"deploy_ready":   false,
+				"deploy_blocked": true,
+				"message":        "No files were successfully written by develop; refusing to stage planned file_paths.",
+			},
+			Confidence:          0.1,
+			RequiresHumanReview: true,
+		}, nil
 	}
 
 	log.Printf("[Deploy] files pending deploy: %d", len(modifiedFiles))
 
-	// Step 1: Create a stash as rollback point
-	log.Printf("[Deploy] creating git stash rollback point...")
-	_ = gc.StashPush(ctx, "super-individual-rollback", false)
-
-	// Step 2: Stage modified files
+	// Stage the develop stage's working-tree writes. We deliberately do NOT
+	// create a "stash as rollback point" here.
+	//
+	// The develop stage has just written the generated changes to the working
+	// tree. A `git stash push` without -u captures exactly those tracked-file
+	// modifications and reverts the working tree to HEAD — silently discarding
+	// the very work this pipeline is supposed to deliver. Brand-new (untracked)
+	// files survive the stash, which masked the bug: deploy ended up staging
+	// only the new files and losing every modification (e.g. "staged 1/6"),
+	// while the diff endpoint — fed by the in-memory generated_files — still
+	// showed all changes applied. The stash was also never popped, so the
+	// work was permanently orphaned.
+	//
+	// The rollback point is simply HEAD on the feature branch created at
+	// commit time; the commit can always be undone with git reset/revert.
 	log.Printf("[Deploy] staging files in git...")
 	var stagedFiles []string
 	for _, f := range modifiedFiles {
 		if err := gc.Add(ctx, f); err == nil {
-			stagedFiles = append(stagedFiles, f)
+			log.Printf("[Deploy] git add succeeded: %s", f)
 		} else {
 			log.Printf("[Deploy] failed to stage file: %s (%v)", f, err)
 		}
 	}
-	log.Printf("[Deploy] staged %d/%d files", len(stagedFiles), len(modifiedFiles))
 
 	// Step 3: Show git status
 	statusResult, _ := gc.Status(ctx)
 	statusOutput := ""
 	if statusResult != nil {
 		statusOutput = statusResult.Raw
+		stagedFiles = stagedModifiedFiles(statusResult, modifiedFiles)
 	}
+	log.Printf("[Deploy] staged %d/%d files", len(stagedFiles), len(modifiedFiles))
 	log.Printf("[Deploy] git status: %s", strings.TrimSpace(statusOutput))
 
 	// Step 4: Show diff stat
@@ -185,7 +205,7 @@ func (s *DeployStage) Process(ctx context.Context, input *StageInput) (*StageOut
 		"git_status":     statusOutput,
 		"diff_stat":      diffStat,
 		"commit_message": commitMsg,
-		"rollback_point": "super-individual-rollback stash created",
+		"rollback_point": "HEAD on feature branch; revert via git reset/revert",
 		"deploy_ready":   len(stagedFiles) > 0,
 		"git_remote":     gitInfo,
 		"deploy_options": deployOptions,
@@ -243,6 +263,29 @@ func (s *DeployStage) validationWarnings(data map[string]interface{}) []string {
 		warnings = append(warnings, "Test command was not configured; automated tests were skipped.")
 	}
 	return warnings
+}
+
+func stagedModifiedFiles(status *gitpkg.StatusResult, modifiedFiles []string) []string {
+	if status == nil || len(modifiedFiles) == 0 {
+		return nil
+	}
+	allowed := make(map[string]bool, len(modifiedFiles))
+	for _, path := range modifiedFiles {
+		if clean, ok := NormalizeGeneratedPath(path); ok {
+			allowed[clean] = true
+		}
+	}
+	var staged []string
+	seen := make(map[string]bool, len(status.Staged))
+	for _, file := range status.Staged {
+		clean, ok := NormalizeGeneratedPath(file.Path)
+		if !ok || !allowed[clean] || seen[clean] {
+			continue
+		}
+		staged = append(staged, clean)
+		seen[clean] = true
+	}
+	return staged
 }
 
 func (s *DeployStage) checkStatus(data map[string]interface{}, check string) string {

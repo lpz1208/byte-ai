@@ -108,6 +108,16 @@ const (
 	apiTypeAnthropic
 )
 
+// Default LLM HTTP timeouts. The header timeout is deliberately long: for
+// NON-streaming requests (e.g. the generate stage) the server only sends
+// response headers after it has produced the entire response, and reasoning
+// models such as GLM-4.x routinely spend well over a minute "thinking" before
+// the first byte. 60s there caused `net/http: timeout awaiting response headers`.
+const (
+	defaultRequestTimeout = 600 * time.Second
+	defaultHeaderTimeout  = 240 * time.Second
+)
+
 // Client is an HTTP client for LLM chat APIs (OpenAI or Anthropic compatible).
 type Client struct {
 	apiKey      string
@@ -119,6 +129,31 @@ type Client struct {
 	apiType     apiType
 }
 
+// newLLMHTTPClient builds the HTTP client with the given overall request
+// timeout and response-header timeout. Values <= 0 fall back to the defaults.
+func newLLMHTTPClient(requestTimeout, headerTimeout time.Duration) *http.Client {
+	if requestTimeout <= 0 {
+		requestTimeout = defaultRequestTimeout
+	}
+	if headerTimeout <= 0 {
+		headerTimeout = defaultHeaderTimeout
+	}
+	return &http.Client{
+		Timeout: requestTimeout,
+		Transport: &http.Transport{
+			DialContext: (&net.Dialer{
+				Timeout:   30 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			TLSHandshakeTimeout:   30 * time.Second,
+			ResponseHeaderTimeout: headerTimeout,
+			MaxIdleConns:          100,
+			MaxIdleConnsPerHost:   10,
+			IdleConnTimeout:       90 * time.Second,
+		},
+	}
+}
+
 // NewClient creates a new LLM client with the given configuration.
 func NewClient(apiKey, model, baseURL string, maxTokens int, temperature float64) *Client {
 	c := &Client{
@@ -127,20 +162,7 @@ func NewClient(apiKey, model, baseURL string, maxTokens int, temperature float64
 		baseURL:     strings.TrimRight(baseURL, "/"),
 		maxTokens:   maxTokens,
 		temperature: temperature,
-		httpClient: &http.Client{
-			Timeout: 300 * time.Second,
-			Transport: &http.Transport{
-				DialContext: (&net.Dialer{
-					Timeout:   30 * time.Second,
-					KeepAlive: 30 * time.Second,
-				}).DialContext,
-				TLSHandshakeTimeout:   30 * time.Second,
-				ResponseHeaderTimeout:  60 * time.Second,
-				MaxIdleConns:          100,
-				MaxIdleConnsPerHost:   10,
-				IdleConnTimeout:       90 * time.Second,
-			},
-		},
+		httpClient:  newLLMHTTPClient(defaultRequestTimeout, defaultHeaderTimeout),
 	}
 
 	// 根据 base URL 自动检测 API 类型
@@ -152,6 +174,19 @@ func NewClient(apiKey, model, baseURL string, maxTokens int, temperature float64
 	}
 
 	return c
+}
+
+// SetTimeouts reconfigures the HTTP timeouts (both values in seconds; <= 0
+// keeps the default). Call once after NewClient, typically from config, so the
+// timeouts can be tuned per model/provider without code changes. A longer
+// header timeout is required for reasoning models or non-streaming stages.
+func (c *Client) SetTimeouts(requestTimeout, headerTimeout time.Duration) {
+	if requestTimeout <= 0 && headerTimeout <= 0 {
+		return
+	}
+	c.httpClient = newLLMHTTPClient(requestTimeout, headerTimeout)
+	log.Printf("[LLM] HTTP 超时已设置: request=%s header=%s",
+		c.httpClient.Timeout, c.httpClient.Transport.(*http.Transport).ResponseHeaderTimeout)
 }
 
 // isAnthropic returns true if the client is configured for the Anthropic API.

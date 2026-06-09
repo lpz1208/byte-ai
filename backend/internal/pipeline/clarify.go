@@ -140,6 +140,7 @@ func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOu
 		log.Printf("[Clarify] parse response failed, using fallback clarification: %v", err)
 		data = s.fallbackClarification(input.UserInput, resp)
 	}
+	data["constraints"] = mergeConstraints(ExtractStringSlice(data, "constraints"), inferHardConstraints(input.UserInput, ExtractString(data, "user_story"), strings.Join(ExtractStringSlice(data, "acceptance_criteria"), "\n")))
 
 	questions, _ := data["questions"].([]string)
 	requiresHuman := len(questions) > 0
@@ -215,6 +216,7 @@ func (s *ClarifyStage) resumeWithAnswers(ctx context.Context, input *StageInput,
 	}
 
 	data["questions"] = []string{}
+	data["constraints"] = mergeConstraints(ExtractStringSlice(data, "constraints"), inferHardConstraints(input.UserInput, answers, ExtractString(data, "user_story"), strings.Join(ExtractStringSlice(data, "acceptance_criteria"), "\n")))
 	// Pass file tree and key files content to downstream stages
 	data["file_tree"] = truncateFileTree(fileTree, s.cfg.Context.FileTreeMax)
 	data["key_files_content"] = keyFilesContent
@@ -268,6 +270,7 @@ func (s *ClarifyStage) parseClarification(raw string) (map[string]interface{}, e
 		Complexity         string   `json:"complexity"`
 		TaskType           string   `json:"task_type"`
 		ReadOnly           bool     `json:"read_only"`
+		Constraints        []string `json:"constraints"`
 	}
 
 	if err := ParseJSONRobust(raw, &parsed); err != nil {
@@ -349,6 +352,7 @@ func (s *ClarifyStage) parseClarification(raw string) (map[string]interface{}, e
 		"complexity":          parsed.Complexity,
 		"task_type":           taskType,
 		"read_only":           readOnly,
+		"constraints":         mergeConstraints(parsed.Constraints, inferHardConstraints(parsed.UserStory, strings.Join(parsed.AcceptanceCriteria, "\n"))),
 	}
 	return data, nil
 }
@@ -374,6 +378,7 @@ func (s *ClarifyStage) fallbackClarification(userInput, raw string) map[string]i
 		"complexity":          complexity,
 		"task_type":           taskType,
 		"read_only":           readOnly,
+		"constraints":         inferHardConstraints(userStory),
 		"raw_clarify":         raw,
 		"fallback_clarify":    true,
 	}

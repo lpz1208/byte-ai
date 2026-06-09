@@ -3,6 +3,7 @@ package pipeline
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/super-individual/backend/internal/config"
@@ -412,6 +413,18 @@ func TestParseTestOutput_WithExecError(t *testing.T) {
 	r := stage.parseTestOutput("anything", os.ErrNotExist)
 	if r.Failed != 1 || r.Total != 1 {
 		t.Errorf("With error: failed=%d total=%d, want 1/1", r.Failed, r.Total)
+	}
+}
+
+func TestParseTestOutput_WindowsMissingRunnerSkips(t *testing.T) {
+	stage := newTestStageWithDefaultConfig()
+	output := "'vitest' is not recognized as an internal or external command,\r\noperable program or batch file."
+	r := stage.parseTestOutput(output, os.ErrNotExist)
+	if r.Failed != 0 || r.Total != 0 || r.Passed != 0 {
+		t.Errorf("Windows missing runner: passed=%d failed=%d total=%d, want 0/0/0", r.Passed, r.Failed, r.Total)
+	}
+	if !strings.Contains(r.Output, "[skipped]") {
+		t.Errorf("Windows missing runner output = %q, want skipped marker", r.Output)
 	}
 }
 

@@ -106,6 +106,14 @@ type ModelConfig struct {
 	Model       string  `yaml:"model"`
 	MaxTokens   int     `yaml:"max_tokens"`
 	Temperature float64 `yaml:"temperature"`
+	// RequestTimeout is the overall HTTP timeout for one LLM call, in seconds.
+	// 0 uses the client default. Raise it for large code-generation requests.
+	RequestTimeout int `yaml:"request_timeout"`
+	// HeaderTimeout is how long to wait for the server to start responding
+	// (response headers), in seconds. 0 uses the client default. This must be
+	// generous for reasoning models / non-streaming calls, which only emit
+	// headers after the full response is ready.
+	HeaderTimeout int `yaml:"header_timeout"`
 }
 
 // StorageConfig represents storage configuration.

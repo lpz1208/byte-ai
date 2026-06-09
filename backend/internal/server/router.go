@@ -468,6 +468,12 @@ func (r *Router) deleteWorkspace(c *gin.Context) {
 	}
 
 	r.wsMgr.Delete(id)
+	// Cascade: also remove the workspace's chat records (pipelines) and their
+	// sandboxes. Otherwise they linger as orphans and resurface if a workspace
+	// with the same id is ever recreated.
+	if err := r.orchestrator.DeleteByWorkspace(id); err != nil {
+		log.Printf("[Router] cascade delete pipelines for workspace %s failed: %v", id, err)
+	}
 	log.Printf("[Router] ✓ 工作空间删除成功: id=%s", id)
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
@@ -735,9 +741,14 @@ func (r *Router) getPipelineDiffs(c *gin.Context) {
 					Status:   "added",
 				}
 
-				// Try to read the original file from workspace
-				if result, err := r.orchestrator.ReadWorkspaceFile(id, path); err == nil && result != nil {
-					orig := result.Content
+				// Read the pre-change baseline from git HEAD rather than the
+				// working tree. The develop stage has already written the
+				// modified content to the working tree, so reading the working
+				// tree here would return that modified content and the file
+				// would wrongly appear "unchanged". HEAD is the stable baseline;
+				// a path not present at HEAD stays in its default "added" status.
+				orig, existsAtHead, _ := r.orchestrator.ReadWorkspaceFileHEAD(id, path)
+				if existsAtHead {
 					if orig != modified {
 						fd.Status = "modified"
 						fd.Original = orig

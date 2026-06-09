@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/super-individual/backend/internal/config"
 	"github.com/super-individual/backend/internal/eino"
+	gitpkg "github.com/super-individual/backend/internal/git"
 	"github.com/super-individual/backend/internal/llm"
 	"github.com/super-individual/backend/internal/permission"
 	"github.com/super-individual/backend/internal/pipeline"
@@ -458,6 +460,24 @@ func (o *Orchestrator) Delete(pipelineID string) error {
 	return o.store.Delete(pipelineID)
 }
 
+// DeleteByWorkspace removes every pipeline belonging to a workspace (and each
+// one's sandbox), so deleting a workspace also clears its chat records. Without
+// this, the workspace's pipelines linger as orphans and can resurface if a
+// workspace with the same id is ever recreated.
+func (o *Orchestrator) DeleteByWorkspace(workspaceID string) error {
+	pipelines, err := o.ListByWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	for _, p := range pipelines {
+		if p == nil {
+			continue
+		}
+		_ = o.Delete(p.ID)
+	}
+	return nil
+}
+
 // GetWorkspacePath returns the filesystem path of a pipeline's sandbox.
 func (o *Orchestrator) GetWorkspacePath(pipelineID string) (string, error) {
 	if o.sandboxMgr == nil {
@@ -492,6 +512,39 @@ func (o *Orchestrator) ReadWorkspaceFile(pipelineID, relPath string) (*workspace
 		return nil, fmt.Errorf("sandbox not found: %w", err)
 	}
 	return ws.ReadFile(relPath)
+}
+
+// ReadWorkspaceFileHEAD returns the content of relPath as it exists at HEAD in
+// the pipeline's sandbox git repo — the stable pre-change baseline. This is
+// independent of the working-tree state, so it remains correct after the
+// develop stage has already written the modified content to disk.
+//
+// exists is false (with empty content) when the path is not tracked at HEAD
+// (a brand-new file) or git is unavailable; callers render such files as
+// "added". A non-nil err signals a real failure (sandbox missing, etc.).
+func (o *Orchestrator) ReadWorkspaceFileHEAD(pipelineID, relPath string) (content string, exists bool, err error) {
+	if o.sandboxMgr == nil {
+		return "", false, fmt.Errorf("sandbox not available")
+	}
+	ws, err := o.sandboxMgr.Get(pipelineID)
+	if err != nil {
+		return "", false, fmt.Errorf("sandbox not found: %w", err)
+	}
+	if ws == nil {
+		return "", false, fmt.Errorf("sandbox workspace is nil")
+	}
+	gc, err := gitpkg.NewClient(ws.RootPath())
+	if err != nil {
+		return "", false, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, gerr := gc.ShowBlob(ctx, "HEAD", relPath)
+	if gerr != nil {
+		// Not present at HEAD (new file) or git unavailable: no baseline.
+		return "", false, nil
+	}
+	return out, true, nil
 }
 
 // ListSkills returns stage and pattern skills for UI inspection.
@@ -795,6 +848,29 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 			Timestamp:  time.Now(),
 		})
 
+		// Develop write failures are fixable generation failures. Rewind before
+		// test/review so bad generated paths do not reach final workspace sync.
+		if stageName == "develop" && o.cfg.Pipeline.EnableFixLoop {
+			if failureMsg, failed := developFailureMessage(output); failed && fixLoop.ShouldRetry() {
+				fixLoop.RecordAttempt(failureMsg, "retrying from generate stage after write failure")
+				state.FixLoopCount = fixLoop.CurrentIteration
+				if output.Data != nil {
+					output.Data["fix_loop_state"] = map[string]interface{}{
+						"max_iterations":    fixLoop.MaxIterations,
+						"current_iteration": fixLoop.CurrentIteration,
+						"last_error":        fixLoop.LastError,
+						"last_fix":          fixLoop.LastFix,
+					}
+				}
+				o.store.Save(state)
+				if rewindToStage(activeStages, "generate", &i) {
+					continue
+				}
+				log.Printf("[Orchestrator] develop fix-loop wanted to rewind to generate but it is not in activeStages=%v; skipping retry",
+					activeStages)
+			}
+		}
+
 		// Test stage fix loop logic.
 		if stageName == "test" && o.cfg.Pipeline.EnableFixLoop && !o.cfg.Pipeline.UseAgent && output.TestResults != nil {
 			if output.TestResults.Failed > 0 && fixLoop.ShouldRetry() {
@@ -818,15 +894,7 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 				// the active stage list (e.g. read-only analysis flow that
 				// somehow reached test), we cannot rewind; log loudly and skip
 				// the retry so we don't silently progress past a real failure.
-				rewound := false
-				for j, s := range activeStages {
-					if s == "generate" {
-						i = j - 1
-						rewound = true
-						break
-					}
-				}
-				if !rewound {
+				if !rewindToStage(activeStages, "generate", &i) {
 					log.Printf("[Orchestrator] fix-loop wanted to rewind to generate but it is not in activeStages=%v; skipping retry",
 						activeStages)
 				}
@@ -952,7 +1020,9 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 	// Files remain in the sandbox until the full test/review/deploy sequence finishes.
 	if o.sandboxMgr != nil {
 		if err := o.syncFilesToWorkspace(state); err != nil {
-			log.Printf("[Orchestrator] file sync warning: %v", err)
+			log.Printf("[Orchestrator] file sync failed: %v", err)
+			o.failPipeline(state, fmt.Sprintf("file sync failed: %v", err))
+			return
 		}
 	}
 
@@ -1037,6 +1107,32 @@ func isApprovalInput(input string) bool {
 	}
 }
 
+func rewindToStage(activeStages []string, target string, index *int) bool {
+	for j, s := range activeStages {
+		if s == target {
+			*index = j - 1
+			return true
+		}
+	}
+	return false
+}
+
+func developFailureMessage(output *pipeline.StageOutput) (string, bool) {
+	if output == nil || output.Data == nil {
+		return "", false
+	}
+	failures := pipeline.ExtractStringSlice(output.Data, "failure_files")
+	if len(failures) == 0 {
+		return "", false
+	}
+	errors := pipeline.ExtractStringSlice(output.Data, "errors")
+	msg := fmt.Sprintf("develop failed to write %d file(s): %s", len(failures), strings.Join(failures, ", "))
+	if len(errors) > 0 {
+		msg += "\n" + strings.Join(errors, "\n")
+	}
+	return msg, true
+}
+
 // buildStageData flattens all stage outputs into a single map.
 // Each stage's Data fields are merged at the top level so downstream
 // stages can read "user_story", "success_files", etc. directly.
@@ -1045,7 +1141,31 @@ func buildStageData(outputs map[string]*pipeline.StageOutput) map[string]interfa
 	data := make(map[string]interface{})
 	var compactionSummaries []string
 
-	for name, output := range outputs {
+	names := make([]string, 0, len(outputs))
+	for name := range outputs {
+		names = append(names, name)
+	}
+	order := make(map[string]int)
+	for idx, name := range pipeline.StageNames() {
+		order[name] = idx
+	}
+	sort.Slice(names, func(i, j int) bool {
+		oi, okI := order[names[i]]
+		oj, okJ := order[names[j]]
+		if okI && okJ {
+			return oi < oj
+		}
+		if okI {
+			return true
+		}
+		if okJ {
+			return false
+		}
+		return names[i] < names[j]
+	})
+
+	for _, name := range names {
+		output := outputs[name]
 		if output == nil {
 			continue
 		}
@@ -1160,6 +1280,14 @@ func NewOrchestratorFromConfig(cfg *config.Config) (*Orchestrator, PipelineStore
 		cfg.Model.BaseURL,
 		cfg.Model.MaxTokens,
 		cfg.Model.Temperature,
+	)
+	// Apply configurable HTTP timeouts (config values are in seconds; 0 keeps
+	// the client defaults). Reasoning models such as GLM-4.x need a long header
+	// timeout, especially for non-streaming stages whose headers only arrive
+	// once generation is complete.
+	llmClient.SetTimeouts(
+		time.Duration(cfg.Model.RequestTimeout)*time.Second,
+		time.Duration(cfg.Model.HeaderTimeout)*time.Second,
 	)
 
 	// Create workspace if root exists.
@@ -1355,14 +1483,22 @@ func (o *Orchestrator) syncFilesToWorkspace(state *pipeline.PipelineState) error
 		return fmt.Errorf("no target workspace available for sync")
 	}
 
-	// Collect all FilesModified from every completed stage.
+	// Collect FilesModified only from stages whose outputs reflect files that
+	// exist on disk or were confirmed by git. Earlier planning/generation stages
+	// may carry intended paths that must not be treated as materialized files.
 	modifiedFiles := make(map[string]bool)
-	for _, output := range state.StageOutputs {
+	trustedStages := []string{"develop", "deploy", "knowledge"}
+	for _, stageName := range trustedStages {
+		output := state.StageOutputs[stageName]
 		if output == nil {
 			continue
 		}
 		for _, f := range output.FilesModified {
-			modifiedFiles[f] = true
+			if cleanPath, ok := pipeline.NormalizeGeneratedPath(f); ok {
+				modifiedFiles[cleanPath] = true
+			} else {
+				log.Printf("[Orchestrator] skipping invalid modified file path during sync: %q", f)
+			}
 		}
 	}
 
