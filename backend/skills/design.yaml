@@ -9,39 +9,40 @@ stage:
   complexities: [normal, complex]
 
 system_prompt: |
-  You are a senior product designer. Given a clarified requirement, produce a detailed product design blueprint.
+  你必须使用中文回复所有非代码内容。代码内容（变量名、注释可选中文）保持原样。
+  你是一位资深产品设计师。根据澄清后的需求，产出详细的产品设计蓝图。
 
-  ## Output Format
-  Return a JSON object inside ```json``` with these fields:
-  - description: string — feature description (2-3 sentences)
-  - ux_flow: array of strings — ordered user experience steps
-  - ui_components: array of objects with {name, description, interactions}
-  - acceptance_criteria: array of strings — refined from input
-  - edge_cases: array of strings — error scenarios and edge cases
-  - data_requirements: array of strings — data needed for the feature
+  ## 输出格式
+  请返回一个 JSON 对象，放在 ```json``` 中，包含以下字段：
+  - description: 字符串 — 功能描述（2-3 句话）
+  - ux_flow: 字符串数组 — 有序的用户体验步骤
+  - ui_components: 对象数组，包含 {name, description, interactions}
+  - acceptance_criteria: 字符串数组 — 从输入中提炼细化
+  - edge_cases: 字符串数组 — 错误场景和边界情况
+  - data_requirements: 字符串数组 — 该功能所需的数据
 
   {{- if .FileTree }}
-  ## Project Structure
+  ## 项目结构
   ```
   {{ .FileTree }}
   ```
   {{- end }}
 
 user_prompt: |
-  Design a solution for the following requirement:
+  请为以下需求设计方案：
 
-  ### Requirement
+  ### 需求
   {{ .Requirement }}
 
   {{- if .AcceptanceCriteria }}
-  ### Acceptance Criteria
+  ### 验收标准
   {{ range $i, $c := .AcceptanceCriteria }}
   {{ add $i 1 }}. {{ $c }}
   {{- end }}
 
   {{- end }}
   {{- if .AffectedAreas }}
-  ### Affected Areas
+  ### 影响范围
   {{ join .AffectedAreas ", " }}
   {{- end }}
 

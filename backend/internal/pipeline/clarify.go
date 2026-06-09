@@ -149,7 +149,7 @@ func (s *ClarifyStage) Process(ctx context.Context, input *StageInput) (*StageOu
 		TruncateString(fmt.Sprintf("%v", data["user_story"]), s.cfg.Context.LogPreviewMax), complexity, len(questions), requiresHuman)
 	log.Printf("[Clarify] ====== clarify stage complete ======")
 
-	result := fmt.Sprintf("Clarification complete: %v", data["user_story"])
+	result := fmt.Sprintf("需求澄清完成：%v", data["user_story"])
 	// Pass file tree and key files content to downstream stages
 	data["file_tree"] = truncateFileTree(fileTree, s.cfg.Context.FileTreeMax)
 	data["key_files_content"] = keyFilesContent
@@ -221,7 +221,7 @@ func (s *ClarifyStage) resumeWithAnswers(ctx context.Context, input *StageInput,
 	data = AttachModelMetrics(data, s.einoModel)
 
 	return &StageOutput{
-		Result:              fmt.Sprintf("Clarification complete with answers: %v", data["user_story"]),
+		Result:              fmt.Sprintf("已结合回答完成需求澄清：%v", data["user_story"]),
 		Data:                data,
 		Confidence:          0.95,
 		RequiresHumanReview: false,

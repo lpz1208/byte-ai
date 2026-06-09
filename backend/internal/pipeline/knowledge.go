@@ -76,7 +76,7 @@ func (s *KnowledgeStage) Process(ctx context.Context, input *StageInput) (*Stage
 	s.appendToCumulativeKnowledge(ws, doc)
 
 	return &StageOutput{
-		Result:        fmt.Sprintf("Knowledge captured to %s", knowledgePath),
+		Result:        fmt.Sprintf("已沉淀知识至 %s", knowledgePath),
 		Data:          map[string]interface{}{"knowledge_path": knowledgePath, "patterns": patterns},
 		Confidence:    0.9,
 		FilesModified: []string{knowledgePath},

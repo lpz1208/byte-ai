@@ -123,7 +123,7 @@ func (s *LocateStage) Process(ctx context.Context, input *StageInput) (*StageOut
 	data := map[string]interface{}{"locations": locationMaps, "file_paths": allFiles}
 	data = AttachModelMetrics(data, s.einoModel)
 	return &StageOutput{
-		Result:              fmt.Sprintf("Located %d modifications across %d files", len(locations), len(allFiles)),
+		Result:              fmt.Sprintf("已定位 %d 处修改，涉及 %d 个文件", len(locations), len(allFiles)),
 		Data:                data,
 		Confidence:          0.85,
 		RequiresHumanReview: false,

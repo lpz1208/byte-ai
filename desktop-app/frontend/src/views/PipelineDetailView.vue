@@ -527,10 +527,20 @@ function renderReview(d: any, result: string): string {
   if (d.issues?.length) {
     html += '<p class="section-title">问题</p>'
     for (const issue of d.issues) {
-      html += `<p><span class="tag ${issueClass(issue.severity)}">${escHtml(String(issue.severity || 'info'))}</span> ${escHtml(String(issue.description || ''))}</p>`
+      const sevLabel = severityLabel(issue.severity)
+      html += `<p><span class="tag ${issueClass(issue.severity)}">${escHtml(sevLabel)}</span> ${escHtml(String(issue.description || ''))}</p>`
     }
   }
   return card('质量审查', html)
+}
+
+function severityLabel(sev: string): string {
+  switch (String(sev || '').toLowerCase()) {
+    case 'critical': return '严重'
+    case 'warning': return '警告'
+    case 'info': return '提示'
+    default: return sev || '提示'
+  }
 }
 
 function renderDeploy(d: any, result: string): string {
@@ -546,9 +556,9 @@ function renderDeploy(d: any, result: string): string {
   if (d.commit_message) html += `<p class="muted">${escHtml(String(d.commit_message).split('\n')[0])}</p>`
   if (d.staged_files?.length) html += renderFileList(d.staged_files)
   if (d.diff_stat) html += `<pre class="compact-pre">${escHtml(String(d.diff_stat))}</pre>`
-  if (d.commit_sha) html += `<p>Commit <code>${escHtml(String(d.commit_sha))}</code></p>`
-  if (d.branch) html += `<p>Branch <code>${escHtml(String(d.branch))}</code></p>`
-  if (d.pr_url) html += `<p><a href="${escHtml(String(d.pr_url))}" target="_blank" rel="noreferrer">Pull Request</a></p>`
+  if (d.commit_sha) html += `<p>提交哈希 <code>${escHtml(String(d.commit_sha))}</code></p>`
+  if (d.branch) html += `<p>分支 <code>${escHtml(String(d.branch))}</code></p>`
+  if (d.pr_url) html += `<p><a href="${escHtml(String(d.pr_url))}" target="_blank" rel="noreferrer">查看 Pull Request</a></p>`
   return card('部署准备', html)
 }
 
@@ -560,7 +570,7 @@ function renderKnowledge(d: any, result: string): string {
   if (p.RequirementType) html += `<p>类型 <span class="tag">${escHtml(String(p.RequirementType))}</span></p>`
   if (p.Complexity) html += `<p>复杂度 <span class="tag">${escHtml(String(p.Complexity))}</span></p>`
   if (runReport.value?.path) html += `<p>报告 <code>${escHtml(String(runReport.value.path))}</code></p>`
-  return card('知识沉淀', html || md.render(result || 'Knowledge captured.'))
+  return card('知识沉淀', html || md.render(result || '已沉淀知识。'))
 }
 
 function card(title: string, body: string): string {

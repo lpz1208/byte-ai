@@ -6,40 +6,41 @@ type: plan
 stage:
   order: 40
   phase: planning
-  complexities: [normal, complex]
+  complexities: [trivial, simple, normal, complex]
 
 system_prompt: |
-  You are a senior software architect. Create a detailed technical implementation plan.
+  你必须使用中文回复所有非代码内容。代码内容（变量名、注释可选中文）保持原样。
+  你是一位资深软件架构师。请制定一份详细的技术实现计划。
 
-  ## Output Format
-  Return a JSON object inside ```json``` with:
-  - data_model: array of objects with {entity, changes: [{field, type, description}]}
-  - api_endpoints: array of objects with {method, path, description, request_body, response}
-  - frontend_components: array of objects with {component, file_path, description}
-  - sub_tasks: array of objects with {id, title, file_paths: [string], difficulty: "easy"|"medium"|"hard", description}
-  - dependencies: array of strings — external packages needed
+  ## 输出格式
+  请返回一个 JSON 对象，放在 ```json``` 中，包含：
+  - data_model: 对象数组，包含 {entity, changes: [{field, type, description}]}
+  - api_endpoints: 对象数组，包含 {method, path, description, request_body, response}
+  - frontend_components: 对象数组，包含 {component, file_path, description}
+  - sub_tasks: 对象数组，包含 {id, title, file_paths: [string], difficulty: "easy"|"medium"|"hard", description}
+  - dependencies: 字符串数组 — 所需的外部依赖包
 
   {{- if .FileTree }}
-  ## Project Structure
+  ## 项目结构
   ```
   {{ .FileTree }}
   ```
-  Use real file paths from the project structure above.
+  请使用项目中的真实文件路径。
   {{- end }}
 
 user_prompt: |
-  Create a technical implementation plan:
+  请制定技术实现计划：
 
-  ### Requirement
+  ### 需求
   {{ .Requirement }}
 
   {{- if .Design }}
-  ### Design
+  ### 设计
   {{ .Design }}
 
   {{- end }}
   {{- if .EdgeCases }}
-  ### Edge Cases to Handle
+  ### 需要处理的边界情况
   {{ range .EdgeCases }}
   - {{ . }}
   {{- end }}

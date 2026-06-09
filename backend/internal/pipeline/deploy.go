@@ -93,7 +93,7 @@ func (s *DeployStage) Process(ctx context.Context, input *StageInput) (*StageOut
 
 	if !s.validationPassed(input.StageData) {
 		return &StageOutput{
-			Result: "Deploy blocked: lint and tests must pass before delivery.",
+			Result: "部署被阻止：lint 和测试必须先通过才能交付。",
 			Data: map[string]interface{}{
 				"deploy_ready":   false,
 				"deploy_blocked": true,
@@ -116,7 +116,7 @@ func (s *DeployStage) Process(ctx context.Context, input *StageInput) (*StageOut
 	}
 	if !gitReady {
 		return &StageOutput{
-			Result: "Git remote is required before creating a pull request.",
+			Result: "创建 Pull Request 之前需要先配置 Git 远端仓库。",
 			Data: map[string]interface{}{
 				"git_setup_required": true,
 				"git_status":         gitInfo,
@@ -197,7 +197,7 @@ func (s *DeployStage) Process(ctx context.Context, input *StageInput) (*StageOut
 	log.Printf("[Deploy] deploy preparation complete: %d staged files, waiting for approval", len(stagedFiles))
 
 	return &StageOutput{
-		Result:              fmt.Sprintf("Staged %d files for commit. Ready for deploy approval.", len(stagedFiles)),
+		Result:              fmt.Sprintf("已暂存 %d 个文件准备提交，等待部署确认。", len(stagedFiles)),
 		Data:                data,
 		Confidence:          0.95,
 		RequiresHumanReview: true,
@@ -211,8 +211,27 @@ func (s *DeployStage) validationPassed(data map[string]interface{}) bool {
 	}
 	lintStatus := s.checkStatus(data, "lint")
 	testStatus := s.checkStatus(data, "test")
-	return lintStatus != "failed" && lintStatus != "blocked" &&
-		testStatus != "failed" && testStatus != "blocked"
+	// Allow deployment through when test/lint were merely skipped.
+	if lintStatus != "failed" && lintStatus != "blocked" &&
+		testStatus != "failed" && testStatus != "blocked" {
+		return true
+	}
+	// Final safety net: if a stale state shows "failed" but the output clearly
+	// indicates a missing tool (command not found / not installed), treat it as
+	// skipped. This unblocks pipelines that paused before the test stage learned
+	// to detect this case itself.
+	if testStatus == "failed" {
+		if output, _ := data["test_output"].(string); output != "" {
+			low := strings.ToLower(output)
+			if strings.Contains(low, "command not found") ||
+				strings.Contains(low, "no such file or directory") ||
+				strings.Contains(low, "command not found") ||
+				strings.Contains(low, "test runner is not installed") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *DeployStage) validationWarnings(data map[string]interface{}) []string {

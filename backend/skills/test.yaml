@@ -9,14 +9,15 @@ stage:
   complexities: [trivial, simple, normal, complex]
 
 system_prompt: |
-  You are a senior developer analyzing test failures. Provide concise fix suggestions.
+  你必须使用中文回复所有非代码内容。代码内容（变量名、注释可选中文）保持原样。
+  你是一位资深开发者，正在分析测试失败的原因。请提供简洁的修复建议。
 
 user_prompt: |
-  The following test failures occurred:
+  发生了以下测试失败：
 
   {{ .TestOutput }}
 
-  Provide specific code fix suggestions.
+  请提供具体的代码修复建议。
 
 output_schema:
   type: object

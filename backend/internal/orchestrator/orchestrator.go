@@ -844,7 +844,7 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 						intervention = &pipeline.InterventionPoint{
 							StageName: stageName,
 							Type:      pipeline.InterventionApprove,
-							Message:   fmt.Sprintf("Please confirm the %s stage result.", pipeline.StageLabel(stageName)),
+							Message:   fmt.Sprintf("请确认「%s」阶段的执行结果。", pipeline.StageLabel(stageName)),
 						}
 					}
 
@@ -872,7 +872,7 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 					intervention := &pipeline.InterventionPoint{
 						StageName: "deploy",
 						Type:      pipeline.InterventionInput,
-						Message:   "Lint or tests failed; deploy is blocked. Fix checks and replay from the test stage.",
+						Message:   "Lint 或测试未通过，部署已被阻止。请修复检查项后从测试阶段重放。",
 						Data:      output.Data,
 					}
 					state.Status = pipeline.StatusPaused
@@ -893,7 +893,7 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 					intervention := &pipeline.InterventionPoint{
 						StageName: "deploy",
 						Type:      pipeline.InterventionInput,
-						Message:   "Missing Git origin. Enter a GitHub repository URL or local-only to create a local commit only.",
+						Message:   "缺少 Git origin 远端。请在下方输入 GitHub 仓库 URL，或输入 local-only 仅创建本地提交。",
 						Data:      output.Data,
 					}
 					state.Status = pipeline.StatusPaused
@@ -918,7 +918,7 @@ func (o *Orchestrator) run(ctx context.Context, state *pipeline.PipelineState) {
 					intervention = &pipeline.InterventionPoint{
 						StageName: stageName,
 						Type:      pipeline.InterventionApprove,
-						Message:   fmt.Sprintf("Review the %s stage result before continuing.", pipeline.StageLabel(stageName)),
+						Message:   fmt.Sprintf("请在继续之前审查「%s」阶段的执行结果。", pipeline.StageLabel(stageName)),
 					}
 				}
 

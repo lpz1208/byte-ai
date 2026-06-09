@@ -86,7 +86,7 @@ func (s *ReviewStage) Process(ctx context.Context, input *StageInput) (*StageOut
 	if len(generatedFiles) == 0 {
 		log.Printf("[Review] no files to review, skipping")
 		return &StageOutput{
-			Result:     "No files to review",
+			Result:     "暂无可审查的文件",
 			Data:       make(map[string]interface{}),
 			Confidence: 1.0,
 		}, nil
@@ -127,7 +127,7 @@ func (s *ReviewStage) Process(ctx context.Context, input *StageInput) (*StageOut
 	log.Printf("[Review] ====== review stage complete: issues=%d, confidence=%.2f ======", len(issues), confidence)
 
 	return &StageOutput{
-		Result:              fmt.Sprintf("Code review completed: %d issues found", len(issues)),
+		Result:              fmt.Sprintf("代码审查完成：发现 %d 个问题", len(issues)),
 		Data:                data,
 		Confidence:          confidence,
 		RequiresHumanReview: false,

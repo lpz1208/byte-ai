@@ -108,7 +108,7 @@ func (s *PlanStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 	log.Printf("[Plan] ====== plan stage complete: %d sub-tasks ======", len(subTasks))
 
 	return &StageOutput{
-		Result:              fmt.Sprintf("Technical plan with %d sub-tasks generated", len(subTasks)),
+		Result:              fmt.Sprintf("已生成技术规划，共 %d 个子任务", len(subTasks)),
 		Data:                data,
 		Confidence:          0.80,
 		RequiresHumanReview: false,

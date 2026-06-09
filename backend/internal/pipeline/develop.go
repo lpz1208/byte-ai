@@ -143,7 +143,7 @@ func (s *DevelopStage) Process(ctx context.Context, input *StageInput) (*StageOu
 		}
 	}
 
-	result := fmt.Sprintf("Processed %d files successfully", len(successFiles))
+	result := fmt.Sprintf("已成功处理 %d 个文件", len(successFiles))
 	if len(failureFiles) > 0 {
 		result += fmt.Sprintf(" (%d failed)", len(failureFiles))
 	}

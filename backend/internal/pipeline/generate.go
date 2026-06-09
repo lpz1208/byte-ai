@@ -107,7 +107,7 @@ func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageO
 			"replacement_count": replacements,
 		}, s.einoModel)
 		return &StageOutput{
-			Result:              fmt.Sprintf("Applied exact replacement in %d files", len(generatedFiles)),
+			Result:              fmt.Sprintf("已在 %d 个文件中执行精确替换", len(generatedFiles)),
 			Data:                data,
 			Confidence:          1.0,
 			RequiresHumanReview: false,
@@ -137,9 +137,13 @@ func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageO
 
 	log.Printf("[Generate] prompts ready: system_len=%d, user_len=%d", len(systemPrompt), len(prompt))
 
-	// If agent mode is enabled and workspace is available, try ReAct Agent first.
-	// On failure (e.g. exceeds max steps), fall back to standard single-shot mode.
-	if s.cfg.Pipeline.UseAgent && readWS != nil {
+	// Decide whether to use Agent mode based on task complexity.
+	// For trivial/simple tasks (e.g. generate a single md document) the
+	// overhead of multiple tool-calling rounds is wasteful — standard
+	// single-shot mode is 5-10x faster and far cheaper.
+	useAgent := s.cfg.Pipeline.UseAgent && readWS != nil && shouldUseAgentMode(input)
+
+	if useAgent {
 		log.Printf("[Generate] ====== attempting ReAct Agent generation ======")
 		output, agentErr := s.processWithAgent(ctx, input, systemPrompt, prompt)
 		if agentErr == nil {
@@ -148,6 +152,8 @@ func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageO
 		log.Printf("[Generate] Agent generation failed: %v", agentErr)
 		log.Printf("[Generate] ====== falling back to standard generation ======")
 		// Fall through to standard mode below
+	} else {
+		log.Printf("[Generate] ====== using standard mode (complexity-based decision) ======")
 	}
 
 	log.Printf("[Generate] ====== calling LLM in standard mode ======")
@@ -167,6 +173,13 @@ func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageO
 		generatedFiles = s.extractFencedFiles(resp)
 	}
 	if len(generatedFiles) == 0 {
+		// Final fallback: detect document-generation requests and wrap the
+		// entire response as a single markdown file. This handles cases like
+		// "生成一个md文档总结该项目" where the LLM emits prose markdown
+		// instead of using the <<<FILE>>> envelope.
+		generatedFiles = s.wrapAsDocumentIfApplicable(input, resp)
+	}
+	if len(generatedFiles) == 0 {
 		return nil, fmt.Errorf("generate: model response did not contain any generated files")
 	}
 
@@ -182,7 +195,7 @@ func (s *GenerateStage) Process(ctx context.Context, input *StageInput) (*StageO
 		"raw_output":      TruncateString(resp, s.cfg.Context.LLMResponseMax),
 	}, s.einoModel)
 	return &StageOutput{
-		Result:              fmt.Sprintf("Generated %d files", len(generatedFiles)),
+		Result:              fmt.Sprintf("已生成 %d 个文件", len(generatedFiles)),
 		Data:                data,
 		Confidence:          0.75,
 		RequiresHumanReview: true,
@@ -313,7 +326,7 @@ func (s *GenerateStage) processWithAgent(ctx context.Context, input *StageInput,
 		"raw_output":          TruncateString(result.Content, s.cfg.Context.LLMResponseMax),
 	}, s.einoModel)
 	return &StageOutput{
-		Result:              fmt.Sprintf("Agent generated %d files (%d via tools)", len(generatedFiles), len(agentWrittenFiles)),
+		Result:              fmt.Sprintf("Agent 已生成 %d 个文件（其中 %d 个通过工具写入）", len(generatedFiles), len(agentWrittenFiles)),
 		Data:                data,
 		Confidence:          0.80,
 		RequiresHumanReview: true,
@@ -359,6 +372,58 @@ func shouldUseFocusedContext(data map[string]interface{}, subTasks, locations []
 		return true
 	}
 	return len(subTasks) == 0 && len(locations) == 0 && len(originalFiles) <= 2
+}
+
+// shouldUseAgentMode decides whether the generate stage should use the
+// multi-step ReAct Agent (tool calling) or standard single-shot LLM call.
+//
+// Standard mode is preferred when:
+//   - complexity is "trivial" or "simple" (single-file change, no cross-module)
+//   - the requirement is to generate a single document (md/report/readme)
+//   - there is exactly one sub-task and no locate output (single targeted file)
+//
+// Agent mode is justified for complex tasks where the LLM genuinely needs to
+// explore the project, run searches, and iteratively write multiple files.
+func shouldUseAgentMode(input *StageInput) bool {
+	if input == nil || input.StageData == nil {
+		return true // unknown — keep previous default
+	}
+	data := input.StageData
+	complexity := strings.ToLower(ExtractString(data, "complexity"))
+	if complexity == "trivial" || complexity == "simple" {
+		log.Printf("[Generate] skipping Agent mode: complexity=%q", complexity)
+		return false
+	}
+
+	// Document-only tasks: a single md/txt/readme/report file. The Agent's
+	// tool-calling rounds are pure overhead here.
+	requirement := strings.ToLower(ExtractString(data, "user_story"))
+	if requirement == "" {
+		requirement = strings.ToLower(input.UserInput)
+	}
+	docKeywords := []string{"md 文档", "markdown", "总结", "readme", "说明", "文档", "报告", "report", "summary"}
+	docHits := 0
+	for _, kw := range docKeywords {
+		if strings.Contains(requirement, kw) {
+			docHits++
+		}
+	}
+	subTasks := ExtractSubTaskMaps(data)
+	if docHits >= 1 && len(subTasks) <= 1 {
+		log.Printf("[Generate] skipping Agent mode: document-generation task (keyword hits=%d, sub_tasks=%d)", docHits, len(subTasks))
+		return false
+	}
+
+	// Single sub-task with no locate data — straightforward targeted change.
+	if len(subTasks) == 1 {
+		locations, _ := data["locations"].([]interface{})
+		if len(locations) == 0 {
+			log.Printf("[Generate] skipping Agent mode: single sub-task, no locate data")
+			return false
+		}
+	}
+
+	return true
 }
 
 func (s *GenerateStage) tryExactReplacement(userInput, requirement string, filePaths []string, originalFiles map[string]string) (map[string]string, int) {
@@ -474,6 +539,45 @@ func isLanguageID(s string) bool {
 		"xml": true, "protobuf": true, "dockerfile": true, "makefile": true,
 	}
 	return langIDs[strings.ToLower(s)]
+}
+
+// wrapAsDocumentIfApplicable detects document-generation requests (e.g. "生成
+// 一个 md 文档总结") and wraps the LLM's free-form markdown response into a
+// single .md file so downstream stages have something to write. Returns an
+// empty map when the request does not look like a document task.
+func (s *GenerateStage) wrapAsDocumentIfApplicable(input *StageInput, content string) map[string]string {
+	if strings.TrimSpace(content) == "" {
+		return nil
+	}
+	requirement := ExtractString(input.StageData, "user_story")
+	if requirement == "" {
+		requirement = input.UserInput
+	}
+	lower := strings.ToLower(requirement)
+	keywords := []string{"md", "markdown", "文档", "总结", "报告", "report", "readme", "说明"}
+	matched := false
+	for _, kw := range keywords {
+		if strings.Contains(lower, kw) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return nil
+	}
+	log.Printf("[Generate] wrapping markdown response as a document file")
+	// Pick a filename. Prefer README/SUMMARY when explicitly requested,
+	// otherwise use PROJECT_OVERVIEW.md.
+	fileName := "PROJECT_OVERVIEW.md"
+	switch {
+	case strings.Contains(lower, "readme"):
+		fileName = "README.md"
+	case strings.Contains(lower, "总结") || strings.Contains(lower, "summary"):
+		fileName = "PROJECT_SUMMARY.md"
+	case strings.Contains(lower, "报告") || strings.Contains(lower, "report"):
+		fileName = "PROJECT_REPORT.md"
+	}
+	return map[string]string{fileName: content}
 }
 
 func (s *GenerateStage) extractStyleDNA(ws *workspace.Workspace) string {

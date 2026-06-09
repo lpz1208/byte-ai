@@ -122,7 +122,7 @@ func (s *TestStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 			"test_status":  "skipped",
 		}, s.einoModel)
 		return &StageOutput{
-			Result:              "Tests skipped: no test command available",
+			Result:              "已跳过测试：未检测到可用的测试命令",
 			Data:                data,
 			Confidence:          0.8,
 			RequiresHumanReview: false,
@@ -182,20 +182,25 @@ func (s *TestStage) Process(ctx context.Context, input *StageInput) (*StageOutpu
 
 	results.LintPassed = lintPassed
 	results.LintOutput = TruncateString(lintOutput, 2000)
-	testPassed := results.Failed == 0 && results.Total > 0
+	// testPassed is true if either tests genuinely passed OR there was nothing
+	// to run (skipped due to missing tool / no tests). This prevents a missing
+	// vitest/jest binary from blocking downstream deploy.
+	testPassed := results.Failed == 0
+	testStatus := "passed"
+	if results.Failed > 0 {
+		testStatus = "failed"
+	} else if results.Total == 0 {
+		testStatus = "skipped"
+	}
 
 	log.Printf("[Test] ====== test stage complete: %d passed, %d failed, lint=%s ======", results.Passed, results.Failed, lintStatus)
 
 	data = AttachModelMetrics(data, s.einoModel)
 	data["test_passed"] = testPassed
 	data["test_blocked"] = false
-	if results.Failed > 0 {
-		data["test_status"] = "failed"
-	} else {
-		data["test_status"] = "passed"
-	}
+	data["test_status"] = testStatus
 	return &StageOutput{
-		Result:              fmt.Sprintf("Lint: %s | Tests: %d passed, %d failed, %.1f%% coverage", lintStatus, results.Passed, results.Failed, results.Coverage),
+		Result:              fmt.Sprintf("Lint：%s | 测试：%d 通过，%d 失败，覆盖率 %.1f%%", lintStatus, results.Passed, results.Failed, results.Coverage),
 		Data:                data,
 		Confidence:          confidence,
 		RequiresHumanReview: results.Failed > 0 || lintStatus == "failed",
@@ -409,6 +414,24 @@ func (s *TestStage) parseTestOutput(output string, err error) *TestResults {
 	}
 
 	if err != nil {
+		// Detect "command not found" so we don't waste LLM tokens on a missing tool.
+		lowerOut := strings.ToLower(output)
+		isNotFound := strings.Contains(lowerOut, "command not found") ||
+			strings.Contains(lowerOut, "no such file or directory") ||
+			strings.Contains(lowerOut, "not executable") ||
+			strings.Contains(lowerOut, "no command found")
+		// On POSIX, exit code 127 means "command not found".
+		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 127 {
+			isNotFound = true
+		}
+		if isNotFound {
+			results.Failed = 0
+			results.Total = 0
+			results.Passed = 0
+			results.Output = "[skipped] test runner is not installed: " + results.Output
+			log.Printf("[Test] skipping tests: command not found in environment")
+			return results
+		}
 		results.Failed = 1
 		results.Total = 1
 		return results

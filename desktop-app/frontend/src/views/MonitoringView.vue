@@ -24,7 +24,7 @@
         <strong>{{ n(summary.completed_pipelines) }} / {{ n(summary.failed_pipelines) }}</strong>
       </div>
       <div class="metric-card">
-        <span class="metric-label">Tokens</span>
+        <span class="metric-label">Token 用量</span>
         <strong>{{ n(summary.total_tokens) }}</strong>
       </div>
       <div class="metric-card">
@@ -36,7 +36,7 @@
         <strong>{{ ms(summary.avg_duration_ms) }}</strong>
       </div>
       <div class="metric-card">
-        <span class="metric-label">平均 Tokens</span>
+        <span class="metric-label">平均 Token</span>
         <strong>{{ n(summary.avg_tokens_per_run) }}</strong>
       </div>
     </section>
@@ -46,9 +46,9 @@
       <table>
         <thead>
           <tr>
-            <th>Pipeline</th>
+            <th>流水线</th>
             <th>状态</th>
-            <th>Tokens</th>
+            <th>Token</th>
             <th>耗时</th>
             <th>成本</th>
             <th>阶段调用</th>
